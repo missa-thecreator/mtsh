@@ -30,6 +30,13 @@ type Row struct {
 	Level     Level
 	Selector  string // seletor de pods (k=v,k2=v2), quando o recurso tem pods
 	Note      string // explicação do Level (vai pro rodapé quando a linha está selecionada)
+
+	System bool // do próprio kubernetes (RBAC system:…): escondido por padrão
+
+	// RBAC: quem recebe o papel, pra perguntar "o que pode fazer"
+	Subject      string // usuário (ou system:serviceaccount:ns:nome) ou grupo
+	SubjectNS    string // namespace da ServiceAccount
+	SubjectGroup bool
 }
 
 // Table é o que a visualização desenha: colunas e linhas já em texto.

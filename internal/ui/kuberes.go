@@ -3,9 +3,11 @@ package ui
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	zone "github.com/lrstanley/bubblezone"
@@ -24,6 +26,9 @@ const (
 	kvIngress
 	kvEvents
 	kvConfig
+	kvStorage
+	kvNodes
+	kvRBAC
 )
 
 var kubeViews = []struct {
@@ -36,6 +41,40 @@ var kubeViews = []struct {
 	{"Ingress", kube.Ingresses},
 	{"Events", kube.Events},
 	{"Config", kube.Config},
+	{"Storage", kube.Storage},
+	{"Nodes", kube.Nodes}, // do cluster todo: o namespace não muda nada
+	{"RBAC", kube.RBAC},
+}
+
+// rows são as linhas da tabela que aparecem (no RBAC, sem as do sistema,
+// a não ser que a pessoa peça).
+func (v *kubeView) rows() []kube.Row {
+	if v.tableView != v.view {
+		return nil // ainda carregando a vista nova
+	}
+	if v.showSystem {
+		return v.table.Rows
+	}
+	out := make([]kube.Row, 0, len(v.table.Rows))
+	for _, r := range v.table.Rows {
+		if !r.System {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func (v *kubeView) hiddenSystem() int {
+	if v.showSystem || v.tableView != v.view {
+		return 0
+	}
+	n := 0
+	for _, r := range v.table.Rows {
+		if r.System {
+			n++
+		}
+	}
+	return n
 }
 
 type kubeTableMsg struct {
@@ -78,15 +117,16 @@ func (m *Model) onKubeTable(msg kubeTableMsg) tea.Cmd {
 		return nil
 	}
 	cur := ""
-	if v.tableView == msg.view && v.tSel < len(v.table.Rows) {
-		cur = rowKey(v.table.Rows[v.tSel])
+	if old := v.rows(); v.tSel < len(old) {
+		cur = rowKey(old[v.tSel])
 	}
 	if v.tableView != msg.view {
 		v.tSel, v.tOff = 0, 0
 	}
 	v.table, v.tableView, v.tableNS, v.tableAt = msg.table, msg.view, msg.ns, time.Now()
-	v.tSel = min(v.tSel, max(0, len(v.table.Rows)-1))
-	for i, r := range v.table.Rows {
+	rows := v.rows()
+	v.tSel = min(v.tSel, max(0, len(rows)-1))
+	for i, r := range rows {
 		if rowKey(r) == cur {
 			v.tSel = i
 		}
@@ -114,10 +154,11 @@ func (m *Model) kubeSetView(v *kubeView, view int) tea.Cmd {
 
 // note explica por que a linha selecionada está pintada (vai pro rodapé).
 func (v *kubeView) note() string {
-	if v.view == kvPods || v.focus != 1 || v.tableView != v.view || v.tSel >= len(v.table.Rows) {
+	rows := v.rows()
+	if v.view == kvPods || v.focus != 1 || v.tSel >= len(rows) {
 		return ""
 	}
-	r := v.table.Rows[v.tSel]
+	r := rows[v.tSel]
 	if r.Level < kube.LevelWarn {
 		return ""
 	}
@@ -125,10 +166,12 @@ func (v *kubeView) note() string {
 }
 
 func (m *Model) kubeTableKey(v *kubeView, key string) tea.Cmd {
-	rows := v.table.Rows
-	if v.tableView != v.view {
-		rows = nil // ainda carregando a vista nova
+	if key == "a" && v.view == kvRBAC {
+		v.showSystem = !v.showSystem
+		v.tSel, v.tOff = 0, 0
+		return nil
 	}
+	rows := v.rows()
 	n := m.kubePodsH()
 	switch key {
 	case "up", "k":
@@ -143,9 +186,6 @@ func (m *Model) kubeTableKey(v *kubeView, key string) tea.Cmd {
 		v.tSel = 0
 	case "end", "G":
 		v.tSel = len(rows) - 1
-	case "left", "h":
-		v.focus = 0
-		return nil
 	}
 	v.tSel = max(0, min(len(rows)-1, v.tSel))
 	v.tOff = scrollInto(v.tSel, v.tOff, n)
@@ -155,6 +195,9 @@ func (m *Model) kubeTableKey(v *kubeView, key string) tea.Cmd {
 	r := rows[v.tSel]
 	switch key {
 	case "enter":
+		if r.Subject != "" {
+			return kubeCanI(v, r)
+		}
 		if r.Selector != "" {
 			// pods desse workload/service; esc volta pra cá
 			v.podSel, v.podSelNS = r.Selector, r.Namespace
@@ -175,6 +218,14 @@ func (m *Model) kubeTableKey(v *kubeView, key string) tea.Cmd {
 		return kubeDescribe(v, r.Kind, r.Namespace, r.Name, true)
 	case "e":
 		m.askKubeEdit(v, r.Kind, r.Namespace, r.Name)
+	case "R":
+		if r.Kind == "deployment" {
+			m.askKubeRestart(v, r)
+		}
+	case "S":
+		if r.Kind == "deployment" {
+			m.modal = newKubeScaleModal(v, r)
+		}
 	case "y":
 		return copyCmd(r.Name)
 	}
@@ -204,6 +255,9 @@ func (m Model) kubeBar(v *kubeView, count int, loaded bool) string {
 	if v.view == kvPods && v.podSel != "" {
 		b.WriteString(sAcc.Render("  pods de " + v.podSelLabel))
 		b.WriteString(sFaint.Render(" (esc volta)"))
+	}
+	if n := v.hiddenSystem(); n > 0 && loaded {
+		b.WriteString(sFaint.Render(fmt.Sprintf("  +%d do sistema (a mostra)", n)))
 	}
 	return b.String()
 }
@@ -267,6 +321,7 @@ func tableWidths(cols []string, rows []kube.Row, w, protect int) []int {
 func (m Model) viewKubeTable(v *kubeView, w, h int) []string {
 	ready := v.tableView == v.view && !v.tableAt.IsZero()
 	t := v.table
+	t.Rows = v.rows()
 	head := m.kubeBar(v, len(t.Rows), ready)
 	if !ready {
 		return []string{head, sFaint.Render(" carregando…")}
@@ -278,7 +333,7 @@ func (m Model) viewKubeTable(v *kubeView, w, h int) []string {
 	// com um namespace escolhido, a coluna NAMESPACE só repete o mesmo nome
 	var keep []int
 	for i, c := range t.Columns {
-		if c == "NAMESPACE" && v.tableNS != "" {
+		if c == "NAMESPACE" && (v.tableNS != "" || allEmpty(t.Rows, i)) {
 			continue
 		}
 		keep = append(keep, i)
@@ -344,4 +399,168 @@ func (m Model) viewKubeTable(v *kubeView, w, h int) []string {
 		out = append(out, zone.Mark(fmt.Sprintf("krow:%d", i), line))
 	}
 	return out
+}
+
+func allEmpty(rows []kube.Row, col int) bool {
+	for _, r := range rows {
+		if col < len(r.Cells) && r.Cells[col] != "" {
+			return false
+		}
+	}
+	return true
+}
+
+// ---- RBAC: o que a conta pode fazer ----
+
+func kubeCanI(v *kubeView, r kube.Row) tea.Cmd {
+	who := r.Cells[3]
+	v.say("perguntando ao cluster o que "+who+" pode fazer…", false)
+	kctx := v.kctx.Name
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		text, err := kube.CanI(ctx, kctx, r.SubjectNS, r.Subject, r.SubjectGroup)
+		where := ""
+		if r.SubjectNS != "" {
+			where = " (no namespace " + r.SubjectNS + ")"
+		}
+		return kubeDescribeMsg{v: v, title: "o que " + who + " pode fazer" + where, text: text, err: err}
+	}
+}
+
+// ---- ações em deployments (confirmam antes: mudam o cluster) ----
+
+type kubeActionMsg struct {
+	v   *kubeView
+	out string
+	err error
+}
+
+func kubeAction(v *kubeView, what string, f func(ctx context.Context) (string, error)) tea.Cmd {
+	v.say(what+"…", false)
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		out, err := f(ctx)
+		return kubeActionMsg{v, out, err}
+	}
+}
+
+func (m *Model) onKubeAction(msg kubeActionMsg) tea.Cmd {
+	v := msg.v
+	if v.closed {
+		return nil
+	}
+	if msg.err != nil {
+		v.say(msg.err.Error(), true)
+		return nil
+	}
+	v.say("✓ "+msg.out, false)
+	return m.kubeLoad(v)
+}
+
+func (m *Model) askKubeRestart(v *kubeView, r kube.Row) {
+	kctx := v.kctx.Name
+	m.modal = &confirmModal{
+		title: "Reiniciar deployment", okLabel: "Reiniciar", focusOK: false,
+		text: "Reiniciar " + r.Name + " (ns " + r.Namespace + ") no cluster " + kctx + "?\n\n" +
+			"Os pods são trocados por novos, um a um (rollout restart). Com 1 réplica só, " +
+			"o serviço pode ficar fora uns segundos.",
+		onOK: func(m *Model) tea.Cmd {
+			return kubeAction(v, "reiniciando "+r.Name, func(ctx context.Context) (string, error) {
+				return kube.Restart(ctx, kctx, r.Namespace, "deployment", r.Name)
+			})
+		},
+	}
+}
+
+// kubeScaleModal pergunta quantas réplicas.
+type kubeScaleModal struct {
+	v   *kubeView
+	r   kube.Row
+	cur int
+	in  textinput.Model
+	err string
+}
+
+func newKubeScaleModal(v *kubeView, r kube.Row) *kubeScaleModal {
+	cur := 0
+	for i, c := range v.table.Columns {
+		if c == "PRONTOS" && i < len(r.Cells) {
+			_, want, _ := strings.Cut(r.Cells[i], "/")
+			cur, _ = strconv.Atoi(want)
+		}
+	}
+	sm := &kubeScaleModal{v: v, r: r, cur: cur, in: newInput("", 8)}
+	sm.in.SetValue(strconv.Itoa(cur))
+	sm.in.CharLimit = 4
+	sm.in.Focus()
+	sm.in.CursorEnd()
+	return sm
+}
+
+func (sm *kubeScaleModal) submit(m *Model) (tea.Cmd, bool) {
+	n, err := strconv.Atoi(strings.TrimSpace(sm.in.Value()))
+	if err != nil || n < 0 || n > 500 {
+		sm.err = "digite um número de 0 a 500"
+		return nil, false
+	}
+	if n == sm.cur {
+		return nil, true
+	}
+	v, r, kctx := sm.v, sm.r, sm.v.kctx.Name
+	return kubeAction(v, fmt.Sprintf("escalando %s pra %d", r.Name, n), func(ctx context.Context) (string, error) {
+		return kube.Scale(ctx, kctx, r.Namespace, "deployment", r.Name, n)
+	}), true
+}
+
+func (sm *kubeScaleModal) update(m *Model, msg tea.Msg) (tea.Cmd, bool) {
+	if mm, ok := isLeftClick(msg); ok {
+		switch {
+		case clicked("m:ok", mm):
+			return sm.submit(m)
+		case clicked("m:cancel", mm), clicked("m:close", mm):
+			return nil, true
+		}
+		return nil, false
+	}
+	if k, ok := msg.(tea.KeyMsg); ok {
+		sm.err = ""
+		switch k.String() {
+		case "esc":
+			return nil, true
+		case "enter":
+			return sm.submit(m)
+		case "up", "+":
+			n, _ := strconv.Atoi(sm.in.Value())
+			sm.in.SetValue(strconv.Itoa(n + 1))
+			sm.in.CursorEnd()
+			return nil, false
+		case "down", "-":
+			n, _ := strconv.Atoi(sm.in.Value())
+			sm.in.SetValue(strconv.Itoa(max(0, n-1)))
+			sm.in.CursorEnd()
+			return nil, false
+		}
+	}
+	var cmd tea.Cmd
+	sm.in, cmd = sm.in.Update(msg)
+	return cmd, false
+}
+
+func (sm *kubeScaleModal) view(m *Model) string {
+	rows := []string{
+		sDim.Render(fmt.Sprintf("  %s (ns %s) · hoje: %d", sm.r.Name, sm.r.Namespace, sm.cur)),
+		"",
+		fieldRow("Réplicas", true, fieldBox(sm.in.View(), 8)),
+		"",
+	}
+	if sm.err != "" {
+		rows = append(rows, sErr.Render("  "+sm.err))
+	} else {
+		rows = append(rows, sFaint.Render("  ↑↓ muda · 0 para tudo · enter aplica no cluster"))
+	}
+	btns := button("m:cancel", " Cancelar ", false, false) + "  " + button("m:ok", " Aplicar ", true, true)
+	rows = append(rows, "", lipgloss.PlaceHorizontal(50, lipgloss.Right, btns), "")
+	return dialog("Escalar deployment", 56, strings.Join(rows, "\n"))
 }

@@ -105,6 +105,7 @@ type kubeView struct {
 	tableNS    string
 	tableAt    time.Time
 	tSel, tOff int
+	showSystem bool // RBAC: mostra também os bindings do próprio kubernetes
 
 	msg    string
 	msgErr bool
@@ -325,6 +326,8 @@ func (m *Model) onKubeMsg(msg tea.Msg) tea.Cmd {
 		m.modal = vm
 	case kubeTableMsg:
 		return m.onKubeTable(msg)
+	case kubeActionMsg:
+		return m.onKubeAction(msg)
 	}
 	return nil
 }
@@ -365,6 +368,16 @@ func (m *Model) kubeKey(v *kubeView, k tea.KeyMsg) tea.Cmd {
 	if len(key) == 1 && key >= "1" && key <= fmt.Sprint(len(kubeViews)) {
 		return m.kubeSetView(v, int(key[0]-'1'))
 	}
+	// do lado direito, ← → andam pelas listas como abas (o tab é que vai pros namespaces)
+	if v.focus == 1 {
+		n := len(kubeViews)
+		switch key {
+		case "left", "h":
+			return m.kubeSetView(v, (v.view+n-1)%n)
+		case "right", "l":
+			return m.kubeSetView(v, (v.view+1)%n)
+		}
+	}
 	if v.focus == 0 {
 		return m.kubeNSKey(v, key)
 	}
@@ -391,7 +404,7 @@ func (m *Model) kubeNSKey(v *kubeView, key string) tea.Cmd {
 		v.nsSel = 0
 	case "end", "G":
 		v.nsSel = len(rows) - 1
-	case "enter", "right", "l":
+	case "enter":
 		v.focus = 1
 		return nil
 	}
@@ -428,9 +441,6 @@ func (m *Model) kubePodKey(v *kubeView, key string) tea.Cmd {
 		v.sel = 0
 	case "end", "G":
 		v.sel = len(v.pods) - 1
-	case "left", "h":
-		v.focus = 0
-		return nil
 	}
 	v.sel = max(0, min(len(v.pods)-1, v.sel))
 	v.off = scrollInto(v.sel, v.off, n)
@@ -501,6 +511,7 @@ type kubeSession struct {
 	logs          bool   // logs em vez de shell
 	term          bool   // o terminal do cluster (shell local com o kubectl no cluster)
 	edit          string // kubectl edit deste recurso (tipo/nome)
+	container     string // shell/logs: o container (vazio = o padrão do pod)
 
 	kubeconfig string // kubeconfig provisório do terminal do cluster (apagado ao fechar)
 }
@@ -518,11 +529,86 @@ func (k kubeSession) label() string {
 }
 
 func (m *Model) kubeShell(v *kubeView, p kube.Pod) tea.Cmd {
+	if len(p.Containers) > 1 {
+		m.modal = &kubeContainerModal{v: v, p: p}
+		return nil
+	}
 	return m.startKubeSession(kubeSession{kctx: v.kctx.Name, ns: p.Namespace, pod: p.Name})
 }
 
 func (m *Model) kubeLogs(v *kubeView, p kube.Pod) tea.Cmd {
+	if len(p.Containers) > 1 {
+		m.modal = &kubeContainerModal{v: v, p: p, logs: true}
+		return nil
+	}
 	return m.startKubeSession(kubeSession{kctx: v.kctx.Name, ns: p.Namespace, pod: p.Name, logs: true})
+}
+
+// kubeContainerModal: pod com vários containers, escolhe em qual entrar (ou de qual ver os logs).
+type kubeContainerModal struct {
+	v    *kubeView
+	p    kube.Pod
+	logs bool
+	sel  int
+}
+
+func (cm *kubeContainerModal) open(m *Model, i int) tea.Cmd {
+	m.modal = nil
+	return m.startKubeSession(kubeSession{kctx: cm.v.kctx.Name, ns: cm.p.Namespace, pod: cm.p.Name,
+		container: cm.p.Containers[i], logs: cm.logs})
+}
+
+func (cm *kubeContainerModal) update(m *Model, msg tea.Msg) (tea.Cmd, bool) {
+	if mm, ok := isLeftClick(msg); ok {
+		if clicked("m:close", mm) {
+			return nil, true
+		}
+		for i := range cm.p.Containers {
+			if clicked(fmt.Sprintf("kc:%d", i), mm) {
+				return cm.open(m, i), true
+			}
+		}
+		return nil, false
+	}
+	k, ok := msg.(tea.KeyMsg)
+	if !ok {
+		return nil, false
+	}
+	n := len(cm.p.Containers)
+	switch key := k.String(); key {
+	case "esc", "q":
+		return nil, true
+	case "up", "k", "shift+tab":
+		cm.sel = (cm.sel + n - 1) % n
+	case "down", "j", "tab":
+		cm.sel = (cm.sel + 1) % n
+	case "enter":
+		return cm.open(m, cm.sel), true
+	default:
+		if len(key) == 1 && key >= "1" && key <= "9" && int(key[0]-'1') < n {
+			return cm.open(m, int(key[0]-'1')), true
+		}
+	}
+	return nil, false
+}
+
+func (cm *kubeContainerModal) view(m *Model) string {
+	what := "Shell em qual container?"
+	if cm.logs {
+		what = "Logs de qual container?"
+	}
+	rows := []string{sDim.Render("  " + runewidth.Truncate(cm.p.Name, 50, "…")), ""}
+	for i, c := range cm.p.Containers {
+		line := fmt.Sprintf(" %d  %s", i+1, c)
+		st := sFg
+		if i == cm.sel {
+			line = "›" + line[1:]
+			st = sRowSelFocus
+		}
+		rows = append(rows, zone.Mark(fmt.Sprintf("kc:%d", i), st.Render(runewidth.FillRight(runewidth.Truncate(line, 50, "…"), 50))))
+	}
+	rows = append(rows, "", sFaint.Render("  enter ou o número escolhe · esc fecha"), "")
+	return dialog(what, 58, strings.Join(rows, "\n"))
 }
 
 func (k kubeSession) tabName() string {
@@ -531,16 +617,21 @@ func (k kubeSession) tabName() string {
 		return k.kctx
 	case k.edit != "":
 		return "edit " + k.edit
-	case k.logs:
-		return "logs " + k.pod
 	}
-	return k.pod
+	name := k.pod
+	if k.container != "" {
+		name += "/" + k.container
+	}
+	if k.logs {
+		return "logs " + name
+	}
+	return name
 }
 
 // startKubeSession abre o shell ou os logs numa aba nova (ou vai pra aba que já mostra isso).
 func (m *Model) startKubeSession(k kubeSession) tea.Cmd {
 	for i, s := range m.sessions {
-		if x, ok := m.kubeSess[s]; ok && x.kctx == k.kctx && x.ns == k.ns && x.pod == k.pod && x.logs == k.logs && x.edit == k.edit && !x.term {
+		if x, ok := m.kubeSess[s]; ok && x.kctx == k.kctx && x.ns == k.ns && x.pod == k.pod && x.logs == k.logs && x.edit == k.edit && x.container == k.container && !x.term {
 			if done, _ := s.Exited(); !done {
 				m.tab = i + 1
 				return nil
@@ -570,9 +661,9 @@ func (m *Model) spawnKube(k kubeSession) (*session.Session, error) {
 		kind, name, _ := strings.Cut(k.edit, "/")
 		c = kube.EditCmd(k.kctx, k.ns, kind, name)
 	case k.logs:
-		c = kube.LogsCmd(k.kctx, k.ns, k.pod, "")
+		c = kube.LogsCmd(k.kctx, k.ns, k.pod, k.container)
 	default:
-		c = kube.ShellCmd(k.kctx, k.ns, k.pod, "")
+		c = kube.ShellCmd(k.kctx, k.ns, k.pod, k.container)
 	}
 	cols, rows := m.termSize()
 	s, err := session.Start(k.tabName(), c, cols, rows)
@@ -628,7 +719,7 @@ func (m Model) kubeSessionHeader(s *session.Session, k *kubeSession, cols int) s
 	} else {
 		parts = []string{
 			bg.Foreground(cAcc).Render(" "+kubeGlyph) + bg.Foreground(cAcc).Bold(true).Render(" "+k.pod),
-			bg.Foreground(cFg).Render(k.label()),
+			bg.Foreground(cFg).Render(k.label() + containerLabel(k.container)),
 			bg.Foreground(cDim).Render("ns " + k.ns),
 			bg.Foreground(cDim).Render(k.kctx),
 		}
@@ -804,7 +895,7 @@ func (pm *kubePodMenu) view(m *Model) string {
 		sDim.Render("  ns "+p.Namespace+" · "+p.Ready+" · ") + kubeStatusStyle(p).Render(p.Status),
 	}
 	if len(p.Containers) > 1 {
-		rows = append(rows, sFaint.Render("  containers: "+strings.Join(p.Containers, ", ")+" (usa o padrão)"))
+		rows = append(rows, sFaint.Render("  containers: "+strings.Join(p.Containers, ", ")+" (shell e logs perguntam qual)"))
 	}
 	rows = append(rows, "")
 	for i, a := range kubePodActions {
@@ -1035,12 +1126,20 @@ func (m Model) viewKube(v *kubeView, cols, rows int) []string {
 		status = sAcc.Render(" ! " + note) // por que a linha selecionada está vermelha/âmbar
 	}
 	out = append(out, lipgloss.NewStyle().MaxWidth(cols).Render(status))
-	help := " 1-6 troca a lista · enter ações do pod · s shell · L logs · d describe · v yaml · y copia o nome · r atualiza · alt+v terminal"
+	help := " ←→ troca a lista · tab namespaces · enter ações do pod · s shell · L logs · d describe · v yaml · y copia o nome · r atualiza · alt+v terminal"
 	switch v.view {
-	case kvDeployments, kvServices:
-		help = " 1-6 troca a lista · enter mostra os pods · d describe · v yaml · e edita · y copia o nome · r atualiza · alt+v terminal"
-	case kvIngress, kvEvents, kvConfig:
-		help = " 1-6 troca a lista · d describe · v yaml · e edita · y copia o nome · r atualiza · alt+v terminal"
+	case kvDeployments:
+		help = " ←→ troca a lista · tab namespaces · enter pods · R reinicia · S escala · d describe · v yaml · e edita · r atualiza · alt+v terminal"
+	case kvServices:
+		help = " ←→ troca a lista · tab namespaces · enter mostra os pods · d describe · v yaml · e edita · y copia o nome · r atualiza · alt+v terminal"
+	case kvRBAC:
+		help = " ←→ troca a lista · tab namespaces · enter o que a conta pode fazer · a mostra/esconde as do sistema · d describe · v yaml · alt+v terminal"
+	case kvNodes:
+		help = " ←→ troca a lista · tab namespaces · d describe · v yaml · y copia o nome · r atualiza · alt+v terminal  (nós são do cluster todo)"
+	default:
+		if v.view != kvPods {
+			help = " ←→ troca a lista · tab namespaces · d describe · v yaml · e edita · y copia o nome · r atualiza · alt+v terminal"
+		}
 	}
 	out = append(out, sFaint.MaxWidth(cols).Render(help))
 	return out
@@ -1199,7 +1298,7 @@ func (m *Model) kubeMouse(v *kubeView, msg tea.MouseMsg) (tea.Cmd, bool) {
 		if x < m.kubeListW() {
 			v.nsOff = max(0, min(len(v.nsRows())-m.kubeListH(), v.nsOff+d))
 		} else if v.view != kvPods {
-			v.tOff = max(0, min(len(v.table.Rows)-m.kubePodsH(), v.tOff+d))
+			v.tOff = max(0, min(len(v.rows())-m.kubePodsH(), v.tOff+d))
 			v.tSel = max(v.tOff, min(v.tSel, v.tOff+m.kubePodsH()-1))
 		} else {
 			v.off = max(0, min(len(v.pods)-m.kubePodsH(), v.off+d))
@@ -1217,7 +1316,7 @@ func (m *Model) kubeMouse(v *kubeView, msg tea.MouseMsg) (tea.Cmd, bool) {
 		}
 	}
 	if v.view != kvPods {
-		for i := v.tOff; i < min(len(v.table.Rows), v.tOff+m.kubePodsH()); i++ {
+		for i := v.tOff; i < min(len(v.rows()), v.tOff+m.kubePodsH()); i++ {
 			if zone.Get(fmt.Sprintf("krow:%d", i)).InBounds(msg) {
 				again := v.focus == 1 && v.tSel == i && time.Since(v.lastClick) < 500*time.Millisecond
 				v.focus, v.tSel, v.lastClick = 1, i, time.Now()
@@ -1279,4 +1378,11 @@ func (m *Model) onKubeSessionExit(i int, s *session.Session, k *kubeSession) {
 	default:
 		m.say(fmt.Sprintf("shell em %s encerrado (código %d) · enter abre de novo", k.pod, code), true)
 	}
+}
+
+func containerLabel(c string) string {
+	if c == "" {
+		return ""
+	}
+	return " · container " + c
 }

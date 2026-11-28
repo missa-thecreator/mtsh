@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 
 	"mtsh/internal/kube"
 	"mtsh/internal/session"
@@ -118,5 +119,93 @@ func TestYAMLEditaComConfirmacao(t *testing.T) {
 	m.onKubeMsg(kubeDescribeMsg{v: v, title: "describe", text: "x", kind: "pod", name: "p"})
 	if m.modal.(*valueModal).onEdit != nil {
 		t.Fatal("describe não devia oferecer edição")
+	}
+}
+
+func TestRBACEscondeSistema(t *testing.T) {
+	m := kubeTestModel(t)
+	m.openKube(kube.Context{Name: "lab"})
+	v := m.kubeVis[m.current()]
+	v.on, v.focus, v.view = true, 1, kvRBAC
+	m.onKubeTable(kubeTableMsg{v: v, view: kvRBAC, ns: v.ns, table: kube.Table{Columns: []string{"BINDING", "NAMESPACE", "NOME", "SUJEITO", "PAPEL"}, StatusCol: 4,
+		Rows: []kube.Row{{Name: "meu", Cells: []string{"cluster", "", "meu", "user ana", "x"}},
+			{Name: "system:a", System: true, Cells: []string{"cluster", "", "system:a", "group x", "y"}}}}})
+	if len(v.rows()) != 1 || !strings.Contains(ansi.Strip(m.kubeBar(v, 1, true)), "+1 do sistema") {
+		t.Fatal("as do sistema deviam ficar escondidas, com aviso")
+	}
+	m.kubeKey(v, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")})
+	if len(v.rows()) != 2 {
+		t.Fatal("a devia mostrar as do sistema")
+	}
+}
+
+func TestDeploymentEscalarEReiniciarConfirmam(t *testing.T) {
+	m := kubeTestModel(t)
+	m.openKube(kube.Context{Name: "lab"})
+	v := m.kubeVis[m.current()]
+	v.on, v.focus, v.view = true, 1, kvDeployments
+	m.onKubeTable(kubeTableMsg{v: v, view: kvDeployments, ns: v.ns, table: kube.Table{
+		Columns: []string{"NAMESPACE", "NOME", "PRONTOS", "STATUS"}, StatusCol: 3,
+		Rows: []kube.Row{{Kind: "deployment", Namespace: "app", Name: "web", Cells: []string{"app", "web", "2/3", "subindo"}}}}})
+	m.kubeKey(v, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("S")})
+	sm, ok := m.modal.(*kubeScaleModal)
+	if !ok || sm.cur != 3 || sm.in.Value() != "3" {
+		t.Fatalf("escalar devia abrir com as réplicas de hoje (3): %T", m.modal)
+	}
+	sm.in.SetValue("abc")
+	if _, done := sm.submit(m); done || sm.err == "" {
+		t.Fatal("número inválido devia dar erro")
+	}
+	sm.in.SetValue("3")
+	if cmd, done := sm.submit(m); !done || cmd != nil {
+		t.Fatal("mesmo número não devia mexer no cluster")
+	}
+	m.modal = nil
+	m.kubeKey(v, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("R")})
+	c, ok := m.modal.(*confirmModal)
+	if !ok || c.focusOK || !strings.Contains(c.text, "Reiniciar web") {
+		t.Fatal("reiniciar devia confirmar, com Cancelar em foco")
+	}
+}
+
+func TestPodComVariosContainersPergunta(t *testing.T) {
+	m := kubeTestModel(t)
+	m.openKube(kube.Context{Name: "lab"})
+	v := m.kubeVis[m.current()]
+	p := kube.Pod{Namespace: "app", Name: "web-1", Containers: []string{"web", "proxy"}}
+	m.kubeLogs(v, p)
+	cm, ok := m.modal.(*kubeContainerModal)
+	if !ok || !cm.logs {
+		t.Fatal("devia perguntar o container")
+	}
+	m.updateModal(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("2")})
+	k := m.kubeSess[m.current()]
+	if k == nil || k.container != "proxy" || !k.logs || k.tabName() != "logs web-1/proxy" {
+		t.Fatalf("aba: %+v", k)
+	}
+}
+
+// tab vai e volta dos namespaces; do lado direito, ← → trocam de lista
+func TestSetasTrocamDeLista(t *testing.T) {
+	m := kubeTestModel(t)
+	m.openKube(kube.Context{Name: "lab"})
+	v := m.kubeVis[m.current()]
+	v.on, v.focus = true, 1
+	m.kubeKey(v, tea.KeyMsg{Type: tea.KeyRight})
+	if v.view != kvDeployments || v.focus != 1 {
+		t.Fatalf("→ devia ir pra Deployments: view %d foco %d", v.view, v.focus)
+	}
+	m.kubeKey(v, tea.KeyMsg{Type: tea.KeyLeft})
+	m.kubeKey(v, tea.KeyMsg{Type: tea.KeyLeft})
+	if v.view != kvRBAC {
+		t.Fatalf("← antes da primeira devia dar a volta pra última: %d", v.view)
+	}
+	m.kubeKey(v, tea.KeyMsg{Type: tea.KeyTab})
+	if v.focus != 0 {
+		t.Fatal("tab devia ir pros namespaces")
+	}
+	m.kubeKey(v, tea.KeyMsg{Type: tea.KeyRight})
+	if v.focus != 0 || v.view != kvRBAC {
+		t.Fatal("nos namespaces, → não faz nada")
 	}
 }

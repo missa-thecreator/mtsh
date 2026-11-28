@@ -329,7 +329,7 @@ func (m Model) statusHints() []hint {
 		}
 		return []hint{{"ctrl+b", "Início"}, {"F5", "roda"}, {"tab", "lista/editor/resultado"}, {"esc", "volta"}}
 	case m.currentKube() != nil:
-		return []hint{{"alt+v", "terminal"}, {"enter", "ações"}, {"s", "shell"}, {"L", "logs"}, {"d", "describe"}, {"tab", "namespaces/pods"}, {"ctrl+b", "Início"}}
+		return []hint{{"alt+v", "terminal"}, {"enter", "ações"}, {"s", "shell"}, {"L", "logs"}, {"d", "describe"}, {"←→", "lista"}, {"tab", "namespaces"}, {"ctrl+b", "Início"}}
 	case m.current() != nil && m.kubeSess[m.current()] != nil:
 		if done, _ := m.current().Exited(); done {
 			return []hint{{"enter", "abrir de novo"}, {"x", "fechar aba"}, {"ctrl+b", "Início"}}
