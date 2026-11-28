@@ -80,3 +80,43 @@ func TestFecharAbaDePodVoltaProCluster(t *testing.T) {
 		t.Fatalf("sem a aba do cluster devia ir pro Início, foi pra %d", m.tab)
 	}
 }
+
+// a coluna de status (que diz o que está errado) é a última a encolher
+func TestTableWidthsProtegeStatus(t *testing.T) {
+	cols := []string{"NOME", "HOST", "DESTINO"}
+	rows := []kube.Row{{Cells: []string{"site-storage", "storage.example.com", "minio:9000 (não existe)"}}}
+	ws := tableWidths(cols, rows, 50, 2)
+	if ws[2] != len([]rune("minio:9000 (não existe)")) {
+		t.Fatalf("status encolheu: %v", ws)
+	}
+	if total := ws[0] + ws[1] + ws[2] + 7; total > 50 {
+		t.Fatalf("não coube: %v (%d)", ws, total)
+	}
+}
+
+// e no YAML pede confirmação e só então abre o kubectl edit numa aba
+func TestYAMLEditaComConfirmacao(t *testing.T) {
+	m := kubeTestModel(t)
+	m.openKube(kube.Context{Name: "lab"})
+	v := m.kubeVis[m.current()]
+	m.onKubeMsg(kubeDescribeMsg{v: v, title: "x.yaml", text: "a: 1", kind: "deployment", ns: "app", name: "web", yaml: true})
+	vm, ok := m.modal.(*valueModal)
+	if !ok || vm.onEdit == nil {
+		t.Fatal("o YAML devia abrir com a opção de editar")
+	}
+	m.updateModal(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("e")})
+	c, ok := m.modal.(*confirmModal)
+	if !ok || !strings.Contains(c.text, "deployment/web") {
+		t.Fatalf("devia pedir confirmação, modal = %T", m.modal)
+	}
+	before := len(m.sessions)
+	c.onOK(m)
+	if len(m.sessions) != before+1 || m.kubeSess[m.current()].edit != "deployment/web" {
+		t.Fatal("confirmar devia abrir a aba do kubectl edit")
+	}
+	// o describe não tem edição
+	m.onKubeMsg(kubeDescribeMsg{v: v, title: "describe", text: "x", kind: "pod", name: "p"})
+	if m.modal.(*valueModal).onEdit != nil {
+		t.Fatal("describe não devia oferecer edição")
+	}
+}

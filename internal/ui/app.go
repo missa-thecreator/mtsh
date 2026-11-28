@@ -489,7 +489,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case dbExportedMsg, dbExportTickMsg:
 		cmd = m.onDBExportMsg(msg)
 
-	case kubeContextsMsg, kubeNSMsg, kubePodsMsg, kubeTickMsg, kubeDescribeMsg:
+	case kubeContextsMsg, kubeNSMsg, kubePodsMsg, kubeTickMsg, kubeDescribeMsg, kubeTableMsg:
 		cmd = m.onKubeMsg(msg)
 
 	case iconStatusMsg:

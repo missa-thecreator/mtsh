@@ -104,3 +104,15 @@ func TestCmds(t *testing.T) {
 		}
 	}
 }
+
+func TestEditCmd(t *testing.T) {
+	t.Setenv("KUBE_EDITOR", "")
+	t.Setenv("EDITOR", "meu-editor")
+	c := EditCmd("lab", "app", "deployment", "web")
+	if got := strings.Join(c.Args[1:], " "); got != "--context lab edit deployment web -n app" {
+		t.Fatalf("args: %q", got)
+	}
+	if c.Env[len(c.Env)-1] != "KUBE_EDITOR=meu-editor" {
+		t.Fatalf("editor: %q", c.Env[len(c.Env)-1])
+	}
+}

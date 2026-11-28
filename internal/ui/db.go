@@ -1175,6 +1175,8 @@ type valueModal struct {
 	null        bool
 	off         int
 	wide        bool // texto longo (describe): usa quase a tela toda
+
+	onEdit func(m *Model) tea.Cmd // tecla e (YAML de um recurso do cluster); nil = não edita
 }
 
 // size é a largura do texto e quantas linhas aparecem de cada vez.
@@ -1216,6 +1218,11 @@ func (vm *valueModal) update(m *Model, msg tea.Msg) (tea.Cmd, bool) {
 		return nil, true
 	case "y":
 		return copyCmd(vm.text), true
+	case "e":
+		if vm.onEdit != nil {
+			m.modal = nil
+			return vm.onEdit(m), false // onEdit abre outra janela (a confirmação)
+		}
 	case "down", "j":
 		vm.off = min(vm.off+1, last)
 	case "up", "k":
@@ -1244,6 +1251,9 @@ func (vm *valueModal) view(m *Model) string {
 		}
 	}
 	hint := sFaint.Render("y copia · esc fecha")
+	if vm.onEdit != nil {
+		hint = sAcc.Render("e edita no cluster") + sFaint.Render(" · y copia · esc fecha")
+	}
 	btn := button("m:ok", " Fechar ", true, true)
 	return dialog(vm.title, w+8, body+"\n\n"+hint+"\n"+lipgloss.PlaceHorizontal(w+2, lipgloss.Right, btn)+"\n")
 }

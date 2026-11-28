@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"sort"
 	"strings"
@@ -312,4 +313,31 @@ func LogsCmd(kctx, ns, pod, container string) *exec.Cmd {
 		args = append(args, "-c", container)
 	}
 	return exec.Command(Bin, args...)
+}
+
+// EditCmd abre o recurso no editor (kubectl edit): só muda o cluster quando a
+// pessoa salva e fecha; com YAML inválido o kubectl reabre o editor com o erro.
+// Editor: $KUBE_EDITOR ou $EDITOR; sem nenhum, o nano (se tiver), que é mais
+// fácil que o vi padrão do kubectl.
+func EditCmd(kctx, ns, kind, name string) *exec.Cmd {
+	args := []string{"--context", kctx, "edit", kind, name}
+	if ns != "" {
+		args = append(args, "-n", ns)
+	}
+	c := exec.Command(Bin, args...)
+	c.Env = append(os.Environ(), "KUBE_EDITOR="+Editor())
+	return c
+}
+
+// Editor é o editor usado no kubectl edit.
+func Editor() string {
+	for _, v := range []string{"KUBE_EDITOR", "EDITOR"} {
+		if e := os.Getenv(v); e != "" {
+			return e
+		}
+	}
+	if _, err := exec.LookPath("nano"); err == nil {
+		return "nano"
+	}
+	return "vi"
 }
