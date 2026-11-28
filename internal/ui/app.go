@@ -127,15 +127,20 @@ func New(cfgPath string, cfg *config.File, v *vault.Vault, version string) Model
 	return m
 }
 
-// openFolders diz quais pastas da árvore estão abertas (as que não estão em Collapsed).
+// openFolders diz o que está aberto no menu: as seções e as pastas de cada uma
+// (tudo aberto, menos o que está em Collapsed).
 func openFolders(cfg *config.File) map[string]bool {
 	closed := map[string]bool{}
 	for _, f := range cfg.Collapsed {
 		closed[f] = true
 	}
 	open := map[string]bool{}
-	for _, f := range cfg.Folders {
-		open[f] = !closed[f]
+	for _, s := range sections {
+		open[secKey(s.sec)] = !closed[secKey(s.sec)]
+		for _, f := range cfg.FoldersOf(s.sec) {
+			k := config.FolderKey(s.sec, f)
+			open[k] = !closed[k]
+		}
 	}
 	return open
 }
@@ -207,10 +212,10 @@ func (m *Model) clamp() {
 
 	n := len(m.cards())
 	if m.dbMode {
-		n = len(m.cfg.Databases)
+		n = len(m.dbCards())
 	}
 	if m.kubeMode {
-		n = len(m.kubeCtxs)
+		n = len(m.kubeCards())
 	}
 	m.cardSel = min(max(0, m.cardSel), max(0, n-1))
 	row, vis := m.cardSel/m.cols(), m.gridRows()
@@ -247,7 +252,7 @@ func (m *Model) connectFullscreen(h config.Host) tea.Cmd {
 }
 
 // activateSide aplica a linha selecionada da árvore na área principal.
-// toggle=true abre/fecha pasta ou conecta no host.
+// toggle=true abre/fecha seção ou pasta, ou abre o item (conecta).
 func (m *Model) activateSide(toggle bool) tea.Cmd {
 	rows := m.treeRows()
 	if m.sideSel >= len(rows) {
@@ -255,40 +260,35 @@ func (m *Model) activateSide(toggle bool) tea.Cmd {
 	}
 	r := rows[m.sideSel]
 	m.query = ""
-	if r.kind != rowImport && r.kind != rowDBs && r.kind != rowKube {
-		if !m.hostMode() {
-			m.cardSel, m.gridOff = 0, 0
-		}
-		m.dbMode, m.kubeMode = false, false
-	}
-	switch r.kind {
-	case rowImport:
+	if r.kind == rowImport {
 		if toggle {
 			m.modal = newImportModal()
 		}
-	case rowDBs:
-		if !m.dbMode {
+		return nil
+	}
+	m.setSec(r.sec)
+	var cmd tea.Cmd
+	if r.sec == config.SecKube && (!m.kubeLoaded || (toggle && r.kind == rowSection)) {
+		cmd = loadKubeContexts // relê o kubeconfig (pode ter cluster novo)
+	}
+	switch r.kind {
+	case rowSection:
+		if toggle {
+			m.open[secKey(r.sec)] = !m.open[secKey(r.sec)]
+		}
+		if m.ctx != "" {
 			m.cardSel, m.gridOff = 0, 0
 		}
-		m.dbMode, m.kubeMode = true, false
-		return nil
-	case rowKube:
-		if !m.kubeMode {
-			m.cardSel, m.gridOff = 0, 0
-		}
-		m.dbMode, m.kubeMode = false, true
-		if toggle || !m.kubeLoaded {
-			return loadKubeContexts // relê o kubeconfig (pode ter cluster novo)
-		}
-		return nil
-	case rowAll:
 		m.ctx = ""
 	case rowFolder:
 		if toggle {
-			m.open[r.path] = !m.open[r.path]
+			k := config.FolderKey(r.sec, r.path)
+			m.open[k] = !m.open[k]
+		}
+		if m.ctx != r.path {
+			m.cardSel, m.gridOff = 0, 0
 		}
 		m.ctx = r.path
-		m.cardSel, m.gridOff = 0, 0
 	case rowHost:
 		m.ctx = r.host.Folder
 		for i, h := range m.cards() {
@@ -299,8 +299,28 @@ func (m *Model) activateSide(toggle bool) tea.Cmd {
 		if toggle {
 			return m.connect(r.host)
 		}
+	case rowDB:
+		m.ctx = m.cfg.Databases[r.index].Folder
+		for i, idx := range m.dbCards() {
+			if idx == r.index {
+				m.cardSel = i
+			}
+		}
+		if toggle {
+			return m.openDB(m.cfg.Databases[r.index])
+		}
+	case rowCluster:
+		m.ctx = m.cfg.KubeFolder(m.kubeCtxs[r.index].Name)
+		for i, idx := range m.kubeCards() {
+			if idx == r.index {
+				m.cardSel = i
+			}
+		}
+		if toggle {
+			return m.openKube(m.kubeCtxs[r.index])
+		}
 	}
-	return nil
+	return cmd
 }
 
 // persist grava a config; em caso de erro mostra no rodapé e devolve false.
@@ -338,27 +358,27 @@ func (m *Model) selectCard(name string) {
 	}
 }
 
-func (m *Model) selectTreeFolder(path string) {
+// selectTreeFolder seleciona na árvore a pasta de servidores path ("" = a seção SSH).
+func (m *Model) selectTreeFolder(path string) { m.selectTreeFolderIn(config.SecSSH, path) }
+
+// selectTreeFolderIn seleciona na árvore a pasta path da seção ("" = a própria seção).
+func (m *Model) selectTreeFolderIn(sec, path string) {
 	for i, r := range m.treeRows() {
-		if (path == "" && r.kind == rowAll) || (r.kind == rowFolder && r.path == path) {
+		if r.sec == sec && ((path == "" && r.kind == rowSection) || (r.kind == rowFolder && r.path == path)) {
 			m.sideSel = i
 		}
 	}
 }
 
-// currentFolder é a pasta onde um novo item deve nascer.
-func (m *Model) currentFolder() string {
+// currentFolder é a seção e a pasta onde um novo item (ou pasta) deve nascer.
+func (m *Model) currentFolder() (sec, folder string) {
 	if m.focus == focusSide {
 		rows := m.treeRows()
-		switch r := rows[m.sideSel]; r.kind {
-		case rowFolder:
-			return r.path
-		case rowHost:
-			return r.host.Folder
+		if r := rows[m.sideSel]; r.kind != rowImport {
+			return r.sec, m.folderOf(r)
 		}
-		return ""
 	}
-	return m.ctx
+	return m.sec(), m.ctx
 }
 
 // selectedHost devolve o servidor selecionado (na árvore ou nos cards).
@@ -376,17 +396,32 @@ func (m *Model) selectedHost() (config.Host, bool) {
 	return config.Host{}, false
 }
 
-func (m *Model) openNewHost() { m.modal = newHostModal(m, nil, m.currentFolder()) }
+func (m *Model) openNewHost() {
+	sec, folder := m.currentFolder()
+	if sec != config.SecSSH {
+		folder = ""
+	}
+	m.modal = newHostModal(m, nil, folder)
+}
 
 func (m *Model) openEdit(h config.Host) { m.modal = newHostModal(m, &h, h.Folder) }
 
-func (m *Model) openNewFolder() { m.modal = newFolderModal(m.currentFolder()) }
+func (m *Model) openNewFolder() {
+	sec, folder := m.currentFolder()
+	m.modal = newFolderModal(sec, folder)
+}
 
 // askDelete pergunta antes de apagar o servidor ou a pasta selecionada.
 func (m *Model) askDelete() {
 	if m.focus == focusSide {
-		if r := m.treeRows()[m.sideSel]; r.kind == rowFolder {
-			m.askDeleteFolder(r.path)
+		switch r := m.treeRows()[m.sideSel]; r.kind {
+		case rowFolder:
+			m.askDeleteFolder(r.sec, r.path)
+			return
+		case rowDB:
+			m.askDeleteDB(r.index)
+			return
+		case rowCluster, rowSection, rowImport:
 			return
 		}
 	}
@@ -404,19 +439,20 @@ func (m *Model) askDelete() {
 	}
 }
 
-func (m *Model) askDeleteFolder(path string) {
-	if n := m.cfg.Count(path); n > 0 {
-		m.say(fmt.Sprintf("a pasta %s tem %d servidores; mova ou apague eles antes", config.Base(path), n), true)
+func (m *Model) askDeleteFolder(sec, path string) {
+	if n := m.countIn(sec, path); n > 0 {
+		what := map[string]string{config.SecSSH: "servidores", config.SecDB: "bancos", config.SecKube: "clusters"}[sec]
+		m.say(fmt.Sprintf("a pasta %s tem %d %s; mova ou apague eles antes", config.Base(path), n, what), true)
 		return
 	}
 	m.modal = &confirmModal{
 		title: "Apagar pasta", okLabel: "Apagar",
 		text: "Apagar a pasta " + config.Base(path) + "?",
 		onOK: func(m *Model) tea.Cmd {
-			m.cfg.DeleteFolder(path)
+			m.cfg.DeleteFolderIn(sec, path)
 			if m.persist() {
 				m.ctx = config.Parent(path)
-				m.selectTreeFolder(m.ctx)
+				m.selectTreeFolderIn(sec, m.ctx)
 				m.say("pasta "+config.Base(path)+" apagada", false)
 			}
 			return nil
@@ -569,13 +605,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
-// syncCollapsed grava quais pastas estão fechadas, pra árvore voltar igual ao
-// reabrir o mtsh. Só salva quando muda.
+// syncCollapsed grava o que está fechado no menu (seções e pastas), pra árvore
+// voltar igual ao reabrir o mtsh. Só salva quando muda.
 func (m *Model) syncCollapsed() {
 	var closed []string
-	for _, f := range m.cfg.Folders {
-		if !m.open[f] {
-			closed = append(closed, f)
+	for _, s := range sections {
+		if !m.open[secKey(s.sec)] {
+			closed = append(closed, secKey(s.sec))
+		}
+		for _, f := range m.cfg.FoldersOf(s.sec) {
+			if k := config.FolderKey(s.sec, f); !m.open[k] {
+				closed = append(closed, k)
+			}
 		}
 	}
 	if !slices.Equal(closed, m.cfg.Collapsed) {
@@ -643,50 +684,62 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 		m.searching, m.query = true, ""
 		return nil
 	case "a":
-		if m.kubeMode {
+		sec, folder := m.currentFolder()
+		switch sec {
+		case config.SecKube:
 			m.say("os clusters vêm do kubeconfig: configure no kubectl e aperte r", false)
-			return nil
+		case config.SecDB:
+			m.modal = newDBForm(m, -1, folder)
+		default:
+			m.openNewHost()
 		}
-		if m.dbMode {
-			m.modal = newDBForm(m, -1)
-			return nil
-		}
-		m.openNewHost()
 		return nil
 	case "n":
 		m.openNewFolder()
 		return nil
 	case "e":
-		if m.kubeMode {
-			return nil
-		}
-		if m.dbMode {
-			if m.focus == focusGrid && m.cardSel < len(m.cfg.Databases) {
-				m.modal = newDBForm(m, m.cardSel)
-			}
-			return nil
-		}
 		if m.focus == focusSide {
-			if r := m.treeRows()[m.sideSel]; r.kind == rowFolder {
-				m.modal = editFolderModal(m, r.path)
+			switch r := m.treeRows()[m.sideSel]; r.kind {
+			case rowFolder:
+				m.modal = editFolderModal(m, r.sec, r.path)
 				return nil
+			case rowDB:
+				m.modal = newDBForm(m, r.index, "")
+				return nil
+			case rowCluster:
+				m.modal = newKubeFolderModal(m, m.kubeCtxs[r.index].Name)
+				return nil
+			case rowHost:
+				m.openEdit(r.host)
 			}
+			return nil
 		}
-		if h, ok := m.selectedHost(); ok {
-			m.openEdit(h)
+		switch {
+		case m.dbMode:
+			if cards := m.dbCards(); m.cardSel < len(cards) {
+				m.modal = newDBForm(m, cards[m.cardSel], "")
+			}
+		case m.kubeMode:
+			if cards := m.kubeCards(); m.cardSel < len(cards) {
+				m.modal = newKubeFolderModal(m, m.kubeCtxs[cards[m.cardSel]].Name)
+			}
+		default:
+			if h, ok := m.selectedHost(); ok {
+				m.openEdit(h)
+			}
 		}
 		return nil
 	case "d", "delete":
-		if m.kubeMode {
-			return nil
-		}
-		if m.dbMode {
-			if m.focus == focusGrid && m.cardSel < len(m.cfg.Databases) {
-				m.askDeleteDB(m.cardSel)
+		switch {
+		case m.focus == focusSide:
+			m.askDelete()
+		case m.dbMode:
+			if cards := m.dbCards(); m.cardSel < len(cards) {
+				m.askDeleteDB(cards[m.cardSel])
 			}
-			return nil
+		case !m.kubeMode:
+			m.askDelete()
 		}
-		m.askDelete()
 		return nil
 	case "esc":
 		// com filtro de busca, o esc só limpa; sem filtro, pergunta se sai (como o q)
@@ -728,24 +781,28 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 		case "enter", " ":
 			return m.activateSide(true)
 		case "right", "l":
-			if r := rows[m.sideSel]; r.kind == rowFolder && !m.open[r.path] {
-				m.open[r.path] = true
+			// → abre a seção/pasta fechada; se já está aberta (ou é item), vai pros cards
+			if k := openKeyOf(rows[m.sideSel]); k != "" && !m.open[k] {
+				m.open[k] = true
 			} else {
 				m.focus = focusGrid
 			}
 		case "left", "h":
+			// ← fecha a seção/pasta aberta; senão sobe pra pasta (ou seção) de cima
 			r := rows[m.sideSel]
-			if r.kind == rowFolder && m.open[r.path] {
-				m.open[r.path] = false
-			} else if p := parentOf(r); p != "" {
-				for i, x := range rows {
-					if x.kind == rowFolder && x.path == p {
-						m.sideSel = i
-					}
-				}
-				m.open[p] = false
-				m.ctx = p
+			if k := openKeyOf(r); k != "" && m.open[k] {
+				m.open[k] = false
+				return nil
 			}
+			if r.kind == rowImport || r.kind == rowSection {
+				return nil
+			}
+			parent := m.folderOf(r)
+			if r.kind == rowFolder {
+				parent = config.Parent(r.path)
+			}
+			m.selectTreeFolderIn(r.sec, parent)
+			return m.activateSide(false)
 		}
 		return nil
 	}
@@ -783,12 +840,13 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 	return nil
 }
 
-func parentOf(r treeRow) string {
+// openKeyOf é a chave em m.open da seção ou pasta da linha ("" pra itens).
+func openKeyOf(r treeRow) string {
 	switch r.kind {
+	case rowSection:
+		return secKey(r.sec)
 	case rowFolder:
-		return config.Parent(r.path)
-	case rowHost:
-		return r.host.Folder
+		return config.FolderKey(r.sec, r.path)
 	}
 	return ""
 }
@@ -911,7 +969,7 @@ func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 	}
 	if zone.Get("act:newdb").InBounds(msg) && m.dbMode {
 		m.focus = focusGrid
-		m.modal = newDBForm(m, -1)
+		m.modal = newDBForm(m, -1, m.ctx)
 		return nil
 	}
 	if zone.Get("act:settings").InBounds(msg) {
@@ -920,7 +978,7 @@ func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 		return checkIcons
 	}
 	if zone.Get("act:editfolder").InBounds(msg) && m.ctx != "" {
-		m.modal = editFolderModal(m, m.ctx)
+		m.modal = editFolderModal(m, m.sec(), m.ctx)
 		return nil
 	}
 	if zone.Get("act:folder").InBounds(msg) {
@@ -941,7 +999,8 @@ func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 			dbl := again && time.Since(m.lastClickAt) < 400*time.Millisecond
 			m.lastClickID, m.lastClickAt = id, time.Now()
 			r := m.treeRows()[i]
-			return m.activateSide(r.kind == rowImport || (r.kind == rowFolder && again) || (r.kind == rowHost && dbl))
+			isItem := r.kind == rowHost || r.kind == rowDB || r.kind == rowCluster
+			return m.activateSide(r.kind == rowImport || (openKeyOf(r) != "" && again) || (isItem && dbl))
 		}
 	}
 	if m.dbMode {

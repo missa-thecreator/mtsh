@@ -3,7 +3,11 @@ package ui
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
+
+	"mtsh/internal/config"
+	"mtsh/internal/importer"
 )
 
 func TestImportBrowse(t *testing.T) {
@@ -38,5 +42,30 @@ func TestImportBrowse(t *testing.T) {
 	im.open(nil, 0) // ..
 	if im.path.Value() != d+"/" {
 		t.Fatalf("depois de ..: %q", im.path.Value())
+	}
+}
+
+// importar estando em Bancos (com a seção SSH fechada) leva pros servidores importados
+func TestImportarVaiPraSecaoSSH(t *testing.T) {
+	m := dbTestModel(t)
+	m.open[secKey(config.SecSSH)] = false
+	m.setSec(config.SecDB)
+	m.ctx = "Produção"
+	added, _, err := m.importItems([]importer.Item{{Host: config.Host{Name: "novo", Host: "192.0.2.7", Folder: "Clientes/X"}}})
+	if err != nil || added != 1 {
+		t.Fatalf("importar: %d %v", added, err)
+	}
+	if m.sec() != config.SecSSH || m.ctx != "" || !m.open[secKey(config.SecSSH)] {
+		t.Fatalf("devia mostrar a seção SSH aberta: sec=%q ctx=%q", m.sec(), m.ctx)
+	}
+	// a pasta importada aparece aberta no menu, com o servidor dentro
+	found := false
+	for _, r := range m.treeRows() {
+		if r.kind == rowHost && r.host.Name == "novo" {
+			found = true
+		}
+	}
+	if !found || !slices.Contains(m.cfg.Folders, "Clientes/X") {
+		t.Fatalf("servidor importado não aparece no menu (pastas %v)", m.cfg.Folders)
 	}
 }

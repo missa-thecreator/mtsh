@@ -43,6 +43,7 @@ type Database struct {
 	Port   int    `yaml:"port,omitempty"` // vazio = padrão do tipo
 	User   string `yaml:"user,omitempty"`
 	DB     string `yaml:"database,omitempty"` // base inicial
+	Folder string `yaml:"folder,omitempty"`   // pasta na seção Bancos; vazio = raiz
 }
 
 // KubeVia é o prefixo do Via de um banco que fica num cluster Kubernetes.
@@ -138,6 +139,11 @@ type File struct {
 	Hosts        []Host                 `yaml:"hosts"`
 	Databases    []Database             `yaml:"databases,omitempty"`
 
+	// pastas das outras seções do menu (as de servidores são Folders)
+	DBFolders    []string          `yaml:"db_folders,omitempty"`
+	KubeFolders  []string          `yaml:"kube_folders,omitempty"`
+	KubeFolderOf map[string]string `yaml:"kube_folder_of,omitempty"` // contexto do kubeconfig → pasta
+
 	seen time.Time // data de modificação do arquivo quando foi lido/gravado (ver Save)
 }
 
@@ -173,23 +179,122 @@ func under(x, p string) bool { return x == p || strings.HasPrefix(x, p+"/") }
 // moved troca o prefixo old por new em x (x precisa estar em old).
 func moved(x, old, new string) string { return new + strings.TrimPrefix(x, old) }
 
-// RenameFolder muda o caminho de uma pasta (renomear ou mover), levando junto
-// subpastas, servidores e estilos.
-func (f *File) RenameFolder(old, new string) {
-	for i, x := range f.Folders {
+// RenameFolder muda o caminho de uma pasta de servidores (renomear ou
+// mover), levando junto subpastas, servidores e estilos.
+func (f *File) RenameFolder(old, new string) { f.RenameFolderIn(SecSSH, old, new) }
+
+// DeleteFolder apaga a pasta de servidores p e as subpastas (não mexe nos servidores).
+func (f *File) DeleteFolder(p string) { f.DeleteFolderIn(SecSSH, p) }
+
+// ---- seções do menu ----
+
+// Cada seção do menu tem as suas pastas. Os estilos e as pastas fechadas das
+// seções novas ficam nos mesmos mapas das de servidores, com a seção na
+// frente da chave ("db:Produção"), pra config antiga continuar igual.
+const (
+	SecSSH  = ""     // servidores: Folders, Host.Folder
+	SecDB   = "db"   // bancos: DBFolders, Database.Folder
+	SecKube = "kube" // clusters: KubeFolders, KubeFolderOf
+)
+
+// FolderKey é a chave da pasta p da seção sec nos mapas de estilo e de pastas fechadas.
+func FolderKey(sec, p string) string {
+	if sec == SecSSH {
+		return p
+	}
+	return sec + ":" + p
+}
+
+// FoldersOf devolve as pastas da seção.
+func (f *File) FoldersOf(sec string) []string {
+	switch sec {
+	case SecDB:
+		return f.DBFolders
+	case SecKube:
+		return f.KubeFolders
+	}
+	return f.Folders
+}
+
+func (f *File) setFolders(sec string, l []string) {
+	switch sec {
+	case SecDB:
+		f.DBFolders = l
+	case SecKube:
+		f.KubeFolders = l
+	default:
+		f.Folders = l
+	}
+}
+
+// AddFolder cria a pasta p na seção.
+func (f *File) AddFolder(sec, p string) { f.setFolders(sec, append(f.FoldersOf(sec), p)) }
+
+// ChildrenOf devolve as subpastas diretas de p na seção.
+func (f *File) ChildrenOf(sec, p string) []string {
+	var out []string
+	for _, x := range f.FoldersOf(sec) {
+		if Parent(x) == p {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+// StyleOf e SetStyleOf: ícone e cor de uma pasta da seção.
+func (f *File) StyleOf(sec, p string) FolderStyle { return f.FolderStyles[FolderKey(sec, p)] }
+
+func (f *File) SetStyleOf(sec, p string, st FolderStyle) { f.SetStyle(FolderKey(sec, p), st) }
+
+// KubeFolder é a pasta do cluster (contexto) no menu.
+func (f *File) KubeFolder(ctx string) string { return f.KubeFolderOf[ctx] }
+
+// SetKubeFolder põe o cluster numa pasta ("" = raiz).
+func (f *File) SetKubeFolder(ctx, p string) {
+	if p == "" {
+		delete(f.KubeFolderOf, ctx)
+		return
+	}
+	if f.KubeFolderOf == nil {
+		f.KubeFolderOf = map[string]string{}
+	}
+	f.KubeFolderOf[ctx] = p
+}
+
+// RenameFolderIn muda o caminho de uma pasta da seção, levando junto
+// subpastas, o que está dentro e os estilos.
+func (f *File) RenameFolderIn(sec, old, new string) {
+	l := f.FoldersOf(sec)
+	for i, x := range l {
 		if under(x, old) {
-			f.Folders[i] = moved(x, old, new)
+			l[i] = moved(x, old, new)
 		}
 	}
-	for i, h := range f.Hosts {
-		if under(h.Folder, old) {
-			f.Hosts[i].Folder = moved(h.Folder, old, new)
+	switch sec {
+	case SecDB:
+		for i, d := range f.Databases {
+			if d.Folder != "" && under(d.Folder, old) {
+				f.Databases[i].Folder = moved(d.Folder, old, new)
+			}
+		}
+	case SecKube:
+		for c, p := range f.KubeFolderOf {
+			if under(p, old) {
+				f.KubeFolderOf[c] = moved(p, old, new)
+			}
+		}
+	default:
+		for i, h := range f.Hosts {
+			if under(h.Folder, old) {
+				f.Hosts[i].Folder = moved(h.Folder, old, new)
+			}
 		}
 	}
+	oldKey, newKey := FolderKey(sec, old), FolderKey(sec, new)
 	styles := map[string]FolderStyle{}
 	for k, v := range f.FolderStyles {
-		if under(k, old) {
-			k = moved(k, old, new)
+		if sectionOf(k) == sec && under(k, oldKey) {
+			k = moved(k, oldKey, newKey)
 		}
 		styles[k] = v
 	}
@@ -197,20 +302,32 @@ func (f *File) RenameFolder(old, new string) {
 	f.Normalize()
 }
 
-// DeleteFolder apaga a pasta p e as subpastas (não mexe nos servidores).
-func (f *File) DeleteFolder(p string) {
+// DeleteFolderIn apaga a pasta p da seção e as subpastas. O que estava dentro
+// (servidores, bancos, clusters) não é apagado; quem chama decide pra onde vai.
+func (f *File) DeleteFolderIn(sec, p string) {
 	var keep []string
-	for _, x := range f.Folders {
+	for _, x := range f.FoldersOf(sec) {
 		if !under(x, p) {
 			keep = append(keep, x)
 		}
 	}
-	f.Folders = keep
+	f.setFolders(sec, keep)
+	key := FolderKey(sec, p)
 	for k := range f.FolderStyles {
-		if under(k, p) {
+		if sectionOf(k) == sec && under(k, key) {
 			delete(f.FolderStyles, k)
 		}
 	}
+}
+
+// sectionOf diz de qual seção é uma chave de estilo/pasta fechada.
+func sectionOf(key string) string {
+	for _, sec := range []string{SecDB, SecKube} {
+		if strings.HasPrefix(key, sec+":") {
+			return sec
+		}
+	}
+	return SecSSH
 }
 
 // DefaultPath: $MTSH_CONFIG ou ~/.config/mtsh/hosts.yaml
@@ -273,28 +390,50 @@ func (f *File) Save(path string) error {
 // Normalize garante que toda pasta usada por um host (e seus pais) exista
 // na lista de pastas, e ordena tudo.
 func (f *File) Normalize() {
-	set := map[string]bool{}
-	add := func(p string) {
+	sets := map[string]map[string]bool{SecSSH: {}, SecDB: {}, SecKube: {}}
+	add := func(sec, p string) {
 		p = strings.Trim(p, "/")
 		for p != "" {
-			set[p] = true
+			sets[sec][p] = true
 			p = Parent(p)
 		}
 	}
-	for _, p := range f.Folders {
-		add(p)
+	for sec := range sets {
+		for _, p := range f.FoldersOf(sec) {
+			add(sec, p)
+		}
 	}
 	for i := range f.Hosts {
 		f.Hosts[i].Folder = strings.Trim(f.Hosts[i].Folder, "/")
-		add(f.Hosts[i].Folder)
+		add(SecSSH, f.Hosts[i].Folder)
 	}
-	f.Folders = f.Folders[:0]
-	for p := range set {
-		f.Folders = append(f.Folders, p)
+	for i := range f.Databases {
+		f.Databases[i].Folder = strings.Trim(f.Databases[i].Folder, "/")
+		add(SecDB, f.Databases[i].Folder)
 	}
-	sort.Strings(f.Folders)
+	for c, p := range f.KubeFolderOf {
+		if p = strings.Trim(p, "/"); p == "" {
+			delete(f.KubeFolderOf, c)
+			continue
+		}
+		f.KubeFolderOf[c] = p
+		add(SecKube, p)
+	}
+	for sec, set := range sets {
+		var l []string
+		for p := range set {
+			l = append(l, p)
+		}
+		sort.Strings(l)
+		f.setFolders(sec, l)
+	}
 	for k := range f.FolderStyles {
-		if !set[k] {
+		sec := sectionOf(k)
+		name := k
+		if sec != SecSSH {
+			name = strings.TrimPrefix(k, sec+":")
+		}
+		if !sets[sec][name] {
 			delete(f.FolderStyles, k) // estilo de pasta que não existe mais
 		}
 	}

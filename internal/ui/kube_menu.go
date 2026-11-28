@@ -6,14 +6,15 @@ import (
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	zone "github.com/lrstanley/bubblezone"
 	"github.com/mattn/go-runewidth"
 
 	"mtsh/internal/kube"
 )
 
-// Janelas sobre um pod: o menu de ações, a escolha do container e a
-// confirmação de apagar.
+// Janelas sobre um pod (o menu de ações, a escolha do container e a
+// confirmação de apagar) e a da pasta do cluster.
 
 // askKubeDeletePod confirma antes de apagar o pod (com o foco em Cancelar).
 func (m *Model) askKubeDeletePod(v *kubeView, p kube.Pod) {
@@ -201,4 +202,73 @@ func (pm *kubePodMenu) view(m *Model) string {
 	}
 	rows = append(rows, "", sFaint.Render("  enter escolhe · esc fecha"), "")
 	return dialog(runewidth.Truncate(p.Name, 54, "…"), 62, strings.Join(rows, "\n"))
+}
+
+// kubeFolderModal escolhe a pasta do cluster no menu. Os clusters vêm do
+// kubeconfig; a pasta fica só na config do mtsh.
+type kubeFolderModal struct {
+	ctx     string
+	folder  string
+	folders []string // "" (raiz) + pastas de clusters
+}
+
+func newKubeFolderModal(m *Model, ctx string) *kubeFolderModal {
+	return &kubeFolderModal{ctx: ctx, folder: m.cfg.KubeFolder(ctx), folders: append([]string{""}, m.cfg.KubeFolders...)}
+}
+
+func (km *kubeFolderModal) save(m *Model) {
+	m.cfg.SetKubeFolder(km.ctx, km.folder)
+	if m.persist() {
+		for i, c := range m.kubeCtxs {
+			if c.Name == km.ctx {
+				m.showItem(rowCluster, i)
+			}
+		}
+		m.say(km.ctx+" agora em "+folderLabel(km.folder), false)
+	}
+}
+
+func (km *kubeFolderModal) update(m *Model, msg tea.Msg) (tea.Cmd, bool) {
+	if mm, ok := isLeftClick(msg); ok {
+		switch {
+		case clicked("m:ok", mm):
+			km.save(m)
+			return nil, true
+		case clicked("m:cancel", mm), clicked("m:close", mm):
+			return nil, true
+		case clicked("kf:folder", mm):
+			km.folder = cycle(km.folders, km.folder, 1)
+		}
+		return nil, false
+	}
+	if k, ok := msg.(tea.KeyMsg); ok {
+		switch k.String() {
+		case "esc":
+			return nil, true
+		case "enter":
+			km.save(m)
+			return nil, true
+		case "left", "h", "up", "k":
+			km.folder = cycle(km.folders, km.folder, -1)
+		case "right", "l", "down", "j", " ":
+			km.folder = cycle(km.folders, km.folder, 1)
+		}
+	}
+	return nil, false
+}
+
+func (km *kubeFolderModal) view(m *Model) string {
+	hint := "◂ ▸ escolhe · enter salva · esc fecha"
+	if len(km.folders) == 1 {
+		hint = "ainda não tem pasta de clusters: crie com + Pasta (ou n) na seção Clusters"
+	}
+	rows := []string{
+		fieldRow("Pasta", true, zone.Mark("kf:folder", fieldBox(selectLabel(runewidth.Truncate(folderLabel(km.folder), 30, "…"), 34), 34))),
+		"",
+		sFaint.Render("  " + hint),
+		"",
+	}
+	btns := button("m:cancel", " Cancelar ", false, false) + "  " + button("m:ok", " Salvar ", true, true)
+	rows = append(rows, lipgloss.PlaceHorizontal(52, lipgloss.Right, btns), "")
+	return dialog("Pasta de "+runewidth.Truncate(km.ctx, 30, "…"), 58, strings.Join(rows, "\n"))
 }

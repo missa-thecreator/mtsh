@@ -512,15 +512,13 @@ func (m Model) viewTabLabels() string {
 		id := fmt.Sprintf("tab:%d", i)
 		switch {
 		case i == m.tab && m.focus == focusTabs:
-			out += zone.Mark(id, sTabOn.Padding(0, 1).Render("›"+dbGlyph+" "+v.cfg.Name+"‹")) + x
+			out += zone.Mark(id, sTabOn.Padding(0, 1).Render("›"+v.cfg.Name+"‹")) + x
 		case i == m.tab:
-			out += zone.Mark(id, sTabOn.Render(dbGlyph+" "+v.cfg.Name)) + x
+			out += zone.Mark(id, sTabOn.Render(v.cfg.Name)) + x
+		case v.conn == nil && !v.connecting:
+			out += zone.Mark(id, sTabOff.Foreground(cErr).Render(v.cfg.Name)) + x // desconectado
 		default:
-			mark := sAcc.Render(dbGlyph)
-			if v.conn == nil && !v.connecting {
-				mark = sErr.Render(dbGlyph)
-			}
-			out += zone.Mark(id, lipgloss.NewStyle().PaddingLeft(2).Render(mark)+sTabOff.PaddingLeft(1).Render(v.cfg.Name)) + x
+			out += zone.Mark(id, sTabOff.Render(v.cfg.Name)) + x
 		}
 	}
 	return out
@@ -534,7 +532,7 @@ func (m Model) tabMarkPlain(i int) string {
 		return "○"
 	}
 	if m.kubeSess[s] != nil {
-		return kubeGlyph
+		return "" // cluster e pod: sem ícone
 	}
 	if h, ok := m.hostByName(s.Name); ok {
 		return m.markChar(h)
@@ -549,7 +547,7 @@ func (m Model) tabMark(i int) string {
 		return sErr.Render("○")
 	}
 	if m.kubeSess[s] != nil {
-		return sAcc.Render(kubeGlyph)
+		return ""
 	}
 	if h, ok := m.hostByName(s.Name); ok {
 		return m.hostMark(h)

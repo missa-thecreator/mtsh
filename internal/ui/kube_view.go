@@ -10,6 +10,7 @@ import (
 	zone "github.com/lrstanley/bubblezone"
 	"github.com/mattn/go-runewidth"
 
+	"mtsh/internal/config"
 	"mtsh/internal/kube"
 	"mtsh/internal/session"
 )
@@ -20,8 +21,9 @@ import (
 
 func (m Model) viewKubeMain() string {
 	w := m.mainW()
-	title := sBold.Render("Clusters") + sDim.Render("   "+plural(len(m.kubeCtxs), "cluster", "clusters"))
-	header := title
+	cards := m.kubeCards()
+	title := m.sectionHeading(config.SecKube) + sDim.Render("   "+plural(len(cards), "cluster", "clusters"))
+	header := m.headerLine(title, "", w)
 	var grid string
 	switch {
 	case !m.kubeLoaded:
@@ -33,6 +35,8 @@ func (m Model) viewKubeMain() string {
 				sDim.Render("Instale o kubectl e configure o acesso; os clusters aparecem aqui sozinhos."))
 	case m.kubeErr != "":
 		grid = sErr.Render("não deu pra ler o kubeconfig: " + m.kubeErr)
+	case len(cards) == 0 && len(m.kubeCtxs) > 0:
+		grid = sDim.Render("Nenhum cluster nesta pasta. Pra pôr um aqui, selecione o cluster e aperte e (escolhe a pasta).")
 	case len(m.kubeCtxs) == 0:
 		grid = lipgloss.NewStyle().Width(min(w, 70)).Render(
 			sBold.Render("Nenhum cluster no kubeconfig.") + "\n\n" +
@@ -42,19 +46,19 @@ func (m Model) viewKubeMain() string {
 		cols, cw := m.cols(), m.cardW()
 		var lines []string
 		first := m.gridOff * cols
-		last := min(len(m.kubeCtxs), first+m.gridRows()*cols)
+		last := min(len(cards), first+m.gridRows()*cols)
 		for start := first; start < last; start += cols {
 			var row []string
 			for i := start; i < min(start+cols, last); i++ {
 				if i > start {
 					row = append(row, " ")
 				}
-				row = append(row, zone.Mark(fmt.Sprintf("kubecard:%d", i), m.viewKubeCard(m.kubeCtxs[i], cw, i == m.cardSel)))
+				row = append(row, zone.Mark(fmt.Sprintf("kubecard:%d", i), m.viewKubeCard(m.kubeCtxs[cards[i]], cw, i == m.cardSel)))
 			}
 			lines = append(lines, lipgloss.JoinHorizontal(lipgloss.Top, row...))
 		}
 		grid = strings.Join(lines, "\n") + "\n\n" +
-			sFaint.Render("os clusters vêm do seu kubeconfig (o mesmo do kubectl)")
+			sFaint.Render("os clusters vêm do seu kubeconfig (o mesmo do kubectl) · e escolhe a pasta do cluster")
 	}
 	return lipgloss.NewStyle().PaddingLeft(2).Width(w + 2).Height(m.bodyH()).MaxHeight(m.bodyH()).
 		Render(header + "\n\n" + grid)
@@ -67,7 +71,7 @@ func (m Model) viewKubeCard(c kube.Context, w int, sel bool) string {
 	if focused {
 		nameStyle = nameStyle.Foreground(cAcc)
 	}
-	name := sAcc.Render(kubeGlyph) + " " + nameStyle.Render(runewidth.Truncate(c.Name, inner-2, "…"))
+	name := nameStyle.Render(runewidth.Truncate(c.Name, inner, "…"))
 	tag := ""
 	switch {
 	case m.kubeTabOpen(c.Name):
@@ -106,7 +110,8 @@ func (m Model) viewKubeCard(c kube.Context, w int, sel bool) string {
 
 // kubeGridKey trata o teclado nos cards de cluster.
 func (m *Model) kubeGridKey(k string) tea.Cmd {
-	n, cols := len(m.kubeCtxs), m.cols()
+	cards := m.kubeCards()
+	n, cols := len(cards), m.cols()
 	switch k {
 	case "right", "l":
 		m.cardSel++
@@ -126,7 +131,7 @@ func (m *Model) kubeGridKey(k string) tea.Cmd {
 		}
 	case "enter":
 		if m.cardSel < n {
-			return m.openKube(m.kubeCtxs[m.cardSel])
+			return m.openKube(m.kubeCtxs[cards[m.cardSel]])
 		}
 	case "r", "ctrl+r":
 		return loadKubeContexts
@@ -135,7 +140,8 @@ func (m *Model) kubeGridKey(k string) tea.Cmd {
 }
 
 func (m *Model) kubeCardClick(msg tea.MouseMsg) tea.Cmd {
-	for i := range m.kubeCtxs {
+	cards := m.kubeCards()
+	for i := range cards {
 		if !zone.Get(fmt.Sprintf("kubecard:%d", i)).InBounds(msg) {
 			continue
 		}
@@ -145,7 +151,7 @@ func (m *Model) kubeCardClick(msg tea.MouseMsg) tea.Cmd {
 		id := fmt.Sprintf("kubecard:%d", i)
 		if y == 4 || (m.lastClickID == id && time.Since(m.lastClickAt) < 400*time.Millisecond) {
 			m.lastClickID = ""
-			return m.openKube(m.kubeCtxs[i])
+			return m.openKube(m.kubeCtxs[cards[i]])
 		}
 		m.lastClickID, m.lastClickAt = id, time.Now()
 		return nil
@@ -180,7 +186,7 @@ func (m Model) kubeHeader(v *kubeView, cols int) string {
 	cols -= lipgloss.Width(toggle)
 	bg := lipgloss.NewStyle().Background(cSel)
 	parts := []string{
-		bg.Foreground(cAcc).Render(" "+kubeGlyph) + bg.Foreground(cAcc).Bold(true).Render(" "+v.kctx.Name),
+		bg.Foreground(cAcc).Bold(true).Render(" " + v.kctx.Name),
 	}
 	if s := strings.TrimPrefix(v.kctx.Server, "https://"); s != "" {
 		parts = append(parts, bg.Foreground(cFg).Render(s))

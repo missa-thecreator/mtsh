@@ -31,7 +31,7 @@ Pra desinstalar, veja [Desinstalar](#desinstalar).
 
 ## Recursos
 
-- **Pastas** com ícone e cor, aninhadas como você quiser.
+- **Menu por seção:** SSH, Bancos e Clusters, cada uma com as suas **pastas** (ícone e cor, aninhadas como você quiser).
 - **Cards** com o logo da distro de cada servidor (Ubuntu, Debian, Mint, Red Hat, Rocky, Fedora, Arch, Alpine e outras). O mtsh detecta a distro na primeira conexão.
 - **Abas de sessão:** cada conexão abre numa aba, e dá pra ter várias ao mesmo tempo. `vim`, `htop` e companhia funcionam dentro delas.
 - **Cadastro simples:** senha, chave colada na hora, ou automático (ssh-agent e `~/.ssh/config`).
@@ -102,8 +102,10 @@ mtsh
 | botão direito (ou do meio) | numa aba de sessão, copia o texto selecionado; sem seleção, cola |
 | `ctrl+v` | numa aba de sessão, cola |
 | `alt+s` ou clicar em **Sftp** na barra da aba | numa aba de sessão, troca o terminal pelo gerenciador de arquivos (local à esquerda, servidor à direita; usa a mesma conexão, sem logar de novo) |
-| **▤ Bancos** no menu esquerdo | bancos de dados (veja [Bancos de dados](#bancos-de-dados)) |
-| **☸ Clusters** no menu esquerdo | clusters Kubernetes (veja [Kubernetes](#kubernetes)) |
+| `←` `→` no menu | fecha e abre a seção ou pasta (`←` num item sobe pra pasta dele) |
+| `n` | nova pasta na seção em que você está (SSH, Bancos ou Clusters) |
+| seção **Bancos** no menu | bancos de dados (veja [Bancos de dados](#bancos-de-dados)) |
+| seção **Clusters** no menu | clusters Kubernetes (veja [Kubernetes](#kubernetes)) |
 | `w`, `o` | no SFTP (no WSL): leva o painel Local pra sua pasta do Windows (`/mnt/c/Users/…`); abre a pasta do painel Local no Explorador de Arquivos; arrastar arquivos do Explorer pra janela (ou colar o caminho) envia pro painel Remoto |
 | `enter`/`F5`, `F2`, `F7`, `F8` | no SFTP: entra na pasta ou copia pro outro lado, renomeia, nova pasta, apaga (`tab` troca de painel e passa pela lista de transferências, onde `p` pausa ou continua e `x` cancela a destacada; o ‖/▸ e o × de cada linha fazem o mesmo com o mouse; cancelada ou interrompida, a transferência fica na lista com ↻ (ou `r`) pra retomar de onde parou, inclusive depois de reconectar a aba, `ctrl+c` cancela todas, `esc` volta pra pasta anterior e, na primeira, pro terminal) |
 | `1`–`9` | no Início, vai pra aba |
@@ -112,13 +114,13 @@ mtsh
 
 ### Bancos de dados
 
-Na linha **▤ Bancos** do menu, os bancos aparecem como cards: `a` cadastra, `e` edita, `d` apaga e `enter` abre numa aba. MySQL, MariaDB e PostgreSQL.
+Na seção **Bancos** do menu, os bancos aparecem como cards: `a` cadastra, `e` edita, `d` apaga e `enter` abre numa aba. MySQL, MariaDB e PostgreSQL. A seção tem as suas próprias pastas (`n` cria; no cadastro do banco, **Pasta** escolhe onde ele fica).
 
 No cadastro, **Acesso** escolhe por onde o mtsh chega no banco:
 
 - **Direto:** do seu computador, como `mysql -h ip -u usuario -p`.
 - **Via um servidor cadastrado:** túnel SSH por ele, sem abrir porta no banco. Reaproveita a aba do servidor, se estiver aberta; senão entra em segundo plano com a chave ou a senha salva.
-- **Via um cluster (☸):** `kubectl port-forward` até o service do banco. O **Host** é `namespace/service` (ex: `banco/postgres`).
+- **Via um cluster:** `kubectl port-forward` até o service do banco. O **Host** é `namespace/service` (ex: `banco/postgres`).
 
 Sem senha salva, o mtsh pergunta ao conectar e oferece lembrar. Só grava se a senha funcionar. Sem base no cadastro, a aba mostra as bases pra escolher.
 
@@ -137,7 +139,7 @@ A borda entre a lista e o editor dá pra arrastar com o mouse.
 
 ### Kubernetes
 
-Na linha **☸ Clusters** do menu, cada contexto do seu kubeconfig (`~/.kube/config` ou `$KUBECONFIG`) vira um card. Precisa do `kubectl` instalado: o mtsh usa ele, como usa o `ssh`, então qualquer login que o kubectl aceita (certificado, token, plugins de nuvem) funciona.
+Na seção **Clusters** do menu, cada contexto do seu kubeconfig (`~/.kube/config` ou `$KUBECONFIG`) vira um card. A seção tem as suas pastas: `n` cria e `e` no cluster escolhe a pasta dele (fica na config do mtsh; o kubeconfig não muda). Precisa do `kubectl` instalado: o mtsh usa ele, como usa o `ssh`, então qualquer login que o kubectl aceita (certificado, token, plugins de nuvem) funciona.
 
 `enter` no card abre um **terminal** com o `kubectl` já apontando pro cluster. Pra isso o mtsh põe um kubeconfig provisório (só com o contexto) na frente do seu: o seu arquivo não muda, e trocar de contexto ali não afeta os outros terminais.
 
@@ -172,7 +174,7 @@ Ações que mudam o cluster (editar, reiniciar, escalar, apagar pod) sempre pede
 
 Tudo fica em `~/.config/mtsh/`:
 
-- `hosts.yaml`: servidores, pastas e bancos.
+- `hosts.yaml`: servidores, bancos, pastas das seções e o que está aberto ou fechado no menu.
 - `keys/`: chaves coladas no mtsh (permissão 600).
 - `passwords.json`: senhas salvas, dos servidores e dos bancos (permissão 600, legível só pelo seu usuário, como as chaves em `~/.ssh`).
 

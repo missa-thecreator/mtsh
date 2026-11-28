@@ -30,7 +30,7 @@ func dbTestModel(t *testing.T) *Model {
 
 func TestDBFormSalvaRenomeiaApaga(t *testing.T) {
 	m := dbTestModel(t)
-	f := newDBForm(m, -1)
+	f := newDBForm(m, -1, "")
 	f.setEngine(dbconn.Postgres)
 	f.via = "srv"
 	f.name.SetValue("relatórios")
@@ -46,13 +46,13 @@ func TestDBFormSalvaRenomeiaApaga(t *testing.T) {
 		t.Fatal("senha não foi pro cofre")
 	}
 	// nome repetido é recusado
-	f2 := newDBForm(m, -1)
+	f2 := newDBForm(m, -1, "")
 	f2.name.SetValue("relatórios")
 	if f2.save(m) {
 		t.Fatal("aceitou nome repetido")
 	}
 	// renomear leva a senha junto; senha vazia mantém a salva
-	f3 := newDBForm(m, 0)
+	f3 := newDBForm(m, 0, "")
 	f3.name.SetValue("bi")
 	if !f3.save(m) {
 		t.Fatal(f3.err)
@@ -87,14 +87,23 @@ func TestDBRenomearServidorAtualizaAcesso(t *testing.T) {
 	}
 }
 
+// rowOf acha a linha da seção (ou da pasta, com path) no menu.
+func rowOf(m *Model, kind rowKind, sec, path string) int {
+	for i, r := range m.treeRows() {
+		if r.kind == kind && r.sec == sec && r.path == path {
+			return i
+		}
+	}
+	return -1
+}
+
 func TestMenuBancos(t *testing.T) {
 	m := dbTestModel(t)
-	rows := m.treeRows()
-	if rows[2].kind != rowDBs {
-		t.Fatalf("Bancos devia ser a 3ª linha do menu")
+	m.focus, m.sideSel = focusSide, rowOf(m, rowSection, config.SecDB, "")
+	if m.sideSel < 0 {
+		t.Fatal("o menu devia ter a seção Bancos")
 	}
-	m.focus, m.sideSel = focusSide, 2
-	m.activateSide(true)
+	m.activateSide(false)
 	if !m.dbMode || !strings.Contains(m.viewMain(), "Nenhum banco ainda") {
 		t.Fatal("Bancos devia mostrar a tela de bancos")
 	}
@@ -103,10 +112,62 @@ func TestMenuBancos(t *testing.T) {
 		t.Fatal("a em Bancos devia abrir o cadastro de banco")
 	}
 	m.modal = nil
-	m.sideSel = 1 // Todos
+	m.sideSel = rowOf(m, rowSection, config.SecSSH, "")
 	m.activateSide(false)
 	if m.dbMode {
-		t.Fatal("Todos devia voltar pros servidores")
+		t.Fatal("SSH devia voltar pros servidores")
+	}
+}
+
+// cada seção tem as suas pastas no menu, e a pasta filtra os cards
+func TestMenuComPastasPorSecao(t *testing.T) {
+	m := dbTestModel(t)
+	m.cfg.Databases = []config.Database{{Name: "pg-prod", Folder: "Produção"}, {Name: "solto"}}
+	m.cfg.Normalize()
+	m.open = openFolders(m.cfg) // tudo aberto
+	rows := m.treeRows()
+	var got []string
+	for _, r := range rows {
+		switch r.kind {
+		case rowSection:
+			got = append(got, "#"+secLabel(r.sec))
+		case rowFolder:
+			got = append(got, r.sec+"/"+r.path)
+		case rowHost:
+			got = append(got, "h:"+r.host.Name)
+		case rowDB:
+			got = append(got, "b:"+m.cfg.Databases[r.index].Name)
+		}
+	}
+	if s := strings.Join(got, " "); s != "#SSH h:srv #Bancos db/Produção b:pg-prod b:solto #Clusters" {
+		t.Fatalf("menu: %s", s)
+	}
+	// a pasta de bancos filtra os cards
+	m.focus, m.sideSel = focusSide, rowOf(m, rowFolder, config.SecDB, "Produção")
+	m.activateSide(false)
+	if !m.dbMode || m.ctx != "Produção" || len(m.dbCards()) != 1 {
+		t.Fatalf("pasta Produção: dbMode=%v ctx=%q cards=%v", m.dbMode, m.ctx, m.dbCards())
+	}
+	// nova pasta e novo banco nascem na pasta escolhida
+	m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("n")})
+	if fm, ok := m.modal.(*folderModal); !ok || fm.sec != config.SecDB || fm.parent != "Produção" {
+		t.Fatalf("n devia criar pasta em Bancos › Produção: %+v", m.modal)
+	}
+	m.modal = nil
+	m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")})
+	if f, ok := m.modal.(*dbForm); !ok || f.folder != "Produção" {
+		t.Fatal("a devia cadastrar o banco já na pasta")
+	}
+	m.modal = nil
+	// fechar a seção some com o que está dentro e fica gravado
+	m.sideSel = rowOf(m, rowSection, config.SecDB, "")
+	m.handleKey(tea.KeyMsg{Type: tea.KeyLeft})
+	if rowOf(m, rowFolder, config.SecDB, "Produção") >= 0 {
+		t.Fatal("← na seção devia fechar")
+	}
+	m.syncCollapsed()
+	if !slices.Contains(m.cfg.Collapsed, "@db") {
+		t.Fatalf("seção fechada devia ficar gravada: %v", m.cfg.Collapsed)
 	}
 }
 

@@ -14,6 +14,7 @@ import (
 
 // folderModal é a janela de nova pasta / editar pasta.
 type folderModal struct {
+	sec    string // seção do menu (servidores, bancos, clusters)
 	orig   string // caminho original ("" = pasta nova)
 	name   textinput.Model
 	parent string
@@ -25,15 +26,15 @@ type folderModal struct {
 
 const iconsPerRow = 8
 
-func newFolderModal(parent string) *folderModal {
-	f := &folderModal{name: newInput("Clientes", 30), parent: parent, icon: "📁"}
+func newFolderModal(sec, parent string) *folderModal {
+	f := &folderModal{sec: sec, name: newInput("Clientes", 30), parent: parent, icon: "📁"}
 	f.setFocus(0)
 	return f
 }
 
-func editFolderModal(m *Model, path string) *folderModal {
-	st := m.cfg.Style(path)
-	f := &folderModal{orig: path, name: newInput("", 30), parent: config.Parent(path), icon: st.Icon, color: st.Color}
+func editFolderModal(m *Model, sec, path string) *folderModal {
+	st := m.cfg.StyleOf(sec, path)
+	f := &folderModal{sec: sec, orig: path, name: newInput("", 30), parent: config.Parent(path), icon: st.Icon, color: st.Color}
 	f.name.SetValue(config.Base(path))
 	f.setFocus(0)
 	return f
@@ -51,7 +52,7 @@ func (f *folderModal) setFocus(i int) {
 // parents são as pastas onde esta pode ficar (não dá pra mover pra dentro dela mesma).
 func (f *folderModal) parents(m *Model) []string {
 	out := []string{""}
-	for _, p := range m.cfg.Folders {
+	for _, p := range m.cfg.FoldersOf(f.sec) {
 		if f.orig == "" || (p != f.orig && !strings.HasPrefix(p, f.orig+"/")) {
 			out = append(out, p)
 		}
@@ -175,7 +176,7 @@ func (f *folderModal) submit(m *Model) bool {
 		path = f.parent + "/" + name
 	}
 	if path != f.orig {
-		for _, x := range m.cfg.Folders {
+		for _, x := range m.cfg.FoldersOf(f.sec) {
 			if x == path {
 				f.err = "Já existe uma pasta com esse nome aí."
 				f.setFocus(0)
@@ -185,28 +186,31 @@ func (f *folderModal) submit(m *Model) bool {
 	}
 
 	if f.orig == "" {
-		m.cfg.Folders = append(m.cfg.Folders, path)
+		m.cfg.AddFolder(f.sec, path)
 	} else if path != f.orig {
-		m.cfg.RenameFolder(f.orig, path)
+		m.cfg.RenameFolderIn(f.sec, f.orig, path)
 		// pastas abertas na árvore acompanham o novo caminho
+		oldKey, newKey := config.FolderKey(f.sec, f.orig), config.FolderKey(f.sec, path)
 		open := map[string]bool{}
 		for p, v := range m.open {
-			if p == f.orig || strings.HasPrefix(p, f.orig+"/") {
-				p = path + strings.TrimPrefix(p, f.orig)
+			if p == oldKey || strings.HasPrefix(p, oldKey+"/") {
+				p = newKey + strings.TrimPrefix(p, oldKey)
 			}
 			open[p] = v
 		}
 		m.open = open
 	}
-	m.cfg.SetStyle(path, config.FolderStyle{Icon: f.icon, Color: f.color})
+	m.cfg.SetStyleOf(f.sec, path, config.FolderStyle{Icon: f.icon, Color: f.color})
 	if !m.persist() {
 		return true
 	}
+	m.open[secKey(f.sec)] = true
 	for p := path; p != ""; p = config.Parent(p) {
-		m.open[p] = true
+		m.open[config.FolderKey(f.sec, p)] = true
 	}
+	m.setSec(f.sec)
 	m.query, m.ctx, m.cardSel = "", path, 0
-	m.selectTreeFolder(path)
+	m.selectTreeFolderIn(f.sec, path)
 	if f.orig == "" {
 		m.say("pasta "+name+" criada", false)
 	} else {
@@ -284,7 +288,7 @@ func (f *folderModal) view(m *Model) string {
 		rows = append(rows, sFaint.Render("  tab próximo · ◂ ▸ escolher · enter salvar · esc fechar"))
 	}
 	okLabel := " Criar pasta "
-	title := "Nova pasta"
+	title := "Nova pasta em " + secLabel(f.sec)
 	if f.orig != "" {
 		okLabel = " Salvar "
 		title = "Editar pasta " + config.Base(f.orig)

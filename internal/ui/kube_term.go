@@ -205,7 +205,7 @@ func (m Model) kubeSessionHeader(s *session.Session, k *kubeSession, cols int) s
 		v := m.kubeVis[s]
 		toggle = kubeToggle(v != nil && v.on)
 		cols -= lipgloss.Width(toggle)
-		parts = []string{bg.Foreground(cAcc).Render(" "+kubeGlyph) + bg.Foreground(cAcc).Bold(true).Render(" "+k.kctx)}
+		parts = []string{bg.Foreground(cAcc).Bold(true).Render(" " + k.kctx)}
 		if v != nil {
 			if srv := strings.TrimPrefix(v.kctx.Server, "https://"); srv != "" {
 				parts = append(parts, bg.Foreground(cFg).Render(srv))
@@ -214,7 +214,7 @@ func (m Model) kubeSessionHeader(s *session.Session, k *kubeSession, cols int) s
 		parts = append(parts, bg.Foreground(cDim).Render("kubectl neste cluster"))
 	} else {
 		parts = []string{
-			bg.Foreground(cAcc).Render(" "+kubeGlyph) + bg.Foreground(cAcc).Bold(true).Render(" "+k.pod),
+			bg.Foreground(cAcc).Bold(true).Render(" " + k.pod),
 			bg.Foreground(cFg).Render(k.label() + containerLabel(k.container)),
 			bg.Foreground(cDim).Render("ns " + k.ns),
 			bg.Foreground(cDim).Render(k.kctx),

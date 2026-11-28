@@ -22,8 +22,6 @@ import (
 // Tudo passa pelo kubectl da máquina. Nada aqui altera o cluster: só lista,
 // descreve, lê logs e abre o shell que a pessoa pediu.
 
-const kubeGlyph = "☸"
-
 // A lista se atualiza sozinha a cada kubeRefresh. Em cluster grande (kubectl
 // demorando ou lista enorme) o intervalo cresce, até kubeRefreshMax, pra não
 // ficar martelando a API.

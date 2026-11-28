@@ -115,33 +115,34 @@ func (m *Model) dbMouse(v *dbView, msg tea.MouseMsg) (tea.Cmd, bool) {
 	return nil, true
 }
 
-// dbGlyph marca banco na barra lateral, nos cards e nas abas.
-const dbGlyph = "▤"
-
 func (m Model) viewDBMain() string {
 	w := m.mainW()
-	title := sBold.Render("Bancos") + sDim.Render("   "+plural(len(m.cfg.Databases), "banco", "bancos"))
-	btn := zone.Mark("act:newdb", sBtnMain.Render(" + Banco "))
-	header := title + strings.Repeat(" ", max(1, w-lipgloss.Width(title)-lipgloss.Width(btn))) + btn
+	cards := m.dbCards()
+	title := m.sectionHeading(config.SecDB) + sDim.Render("   "+plural(len(cards), "banco", "bancos"))
+	header := m.headerLine(title, zone.Mark("act:newdb", sBtnMain.Render(" + Banco ")), w)
 	var grid string
-	if len(m.cfg.Databases) == 0 {
+	switch {
+	case len(cards) == 0 && len(m.cfg.Databases) > 0:
+		grid = sDim.Render("Nenhum banco nesta pasta. ") + sAcc.Render("+ Banco") + sDim.Render(" (ou a) cria um aqui; ") +
+			sDim.Render("pra mover um banco pra cá, edite ele (e) e escolha a Pasta.")
+	case len(cards) == 0:
 		grid = lipgloss.NewStyle().Width(min(w, 70)).Render(
 			sBold.Render("Nenhum banco ainda.") + "\n\n" +
 				sDim.Render("Cadastre um em ") + sAcc.Render("+ Banco") + sDim.Render(" (ou a). Dá pra chegar nele por um servidor já cadastrado ") +
 				sDim.Render("(túnel SSH, sem abrir porta) ou direto, se o seu computador já alcança o banco.") + "\n\n" +
 				sDim.Render("MySQL, MariaDB e PostgreSQL."))
-	} else {
+	default:
 		cols, cw := m.cols(), m.cardW()
 		var lines []string
 		first := m.gridOff * cols
-		last := min(len(m.cfg.Databases), first+m.gridRows()*cols)
+		last := min(len(cards), first+m.gridRows()*cols)
 		for start := first; start < last; start += cols {
 			var row []string
 			for i := start; i < min(start+cols, last); i++ {
 				if i > start {
 					row = append(row, " ")
 				}
-				row = append(row, zone.Mark(fmt.Sprintf("dbcard:%d", i), m.viewDBCard(m.cfg.Databases[i], cw, i == m.cardSel)))
+				row = append(row, zone.Mark(fmt.Sprintf("dbcard:%d", i), m.viewDBCard(m.cfg.Databases[cards[i]], cw, i == m.cardSel)))
 			}
 			lines = append(lines, lipgloss.JoinHorizontal(lipgloss.Top, row...))
 		}
@@ -158,7 +159,7 @@ func (m Model) viewDBCard(d config.Database, w int, sel bool) string {
 	if focused {
 		nameStyle = nameStyle.Foreground(cAcc)
 	}
-	name := sAcc.Render(dbGlyph) + " " + nameStyle.Render(runewidth.Truncate(d.Name, inner-2, "…"))
+	name := nameStyle.Render(runewidth.Truncate(d.Name, inner, "…"))
 	if m.dbTabOpen(d.Name) {
 		if gap := inner - lipgloss.Width(name) - lipgloss.Width("● aberto"); gap > 0 {
 			name += strings.Repeat(" ", gap) + sOk.Render("● aberto")
@@ -196,7 +197,8 @@ func (m Model) viewDBCard(d config.Database, w int, sel bool) string {
 
 // dbGridKey trata o teclado nos cards de banco.
 func (m *Model) dbGridKey(k string) tea.Cmd {
-	n, cols := len(m.cfg.Databases), m.cols()
+	cards := m.dbCards()
+	n, cols := len(cards), m.cols()
 	switch k {
 	case "right", "l":
 		m.cardSel++
@@ -216,7 +218,7 @@ func (m *Model) dbGridKey(k string) tea.Cmd {
 		}
 	case "enter":
 		if m.cardSel < n {
-			return m.openDB(m.cfg.Databases[m.cardSel])
+			return m.openDB(m.cfg.Databases[cards[m.cardSel]])
 		}
 	}
 	return nil
@@ -257,7 +259,7 @@ func (m Model) dbHeader(v *dbView, cols int) string {
 	bg := lipgloss.NewStyle().Background(cSel)
 	d := v.cfg
 	parts := []string{
-		bg.Foreground(cAcc).Render(" "+dbGlyph) + bg.Foreground(cAcc).Bold(true).Render(" "+d.Name),
+		bg.Foreground(cAcc).Bold(true).Render(" " + d.Name),
 		bg.Foreground(cFg).Render(engineLabel(d.Engine)),
 	}
 	if d.Via != "" {
@@ -496,7 +498,8 @@ func cellText(s string) string {
 
 // dbCardClick: clique num card de banco (botões Conectar/Editar, ou dois cliques).
 func (m *Model) dbCardClick(msg tea.MouseMsg) tea.Cmd {
-	for i, d := range m.cfg.Databases {
+	for i, idx := range m.dbCards() {
+		d := m.cfg.Databases[idx]
 		z := zone.Get(fmt.Sprintf("dbcard:%d", i))
 		if !z.InBounds(msg) {
 			continue
@@ -509,7 +512,7 @@ func (m *Model) dbCardClick(msg tea.MouseMsg) tea.Cmd {
 				return m.openDB(d)
 			}
 			if x >= 3+len(btnConnect) && x < 3+len(btnConnect)+len(btnEdit) {
-				m.modal = newDBForm(m, i)
+				m.modal = newDBForm(m, idx, "")
 				return nil
 			}
 		}

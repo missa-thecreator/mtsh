@@ -39,13 +39,16 @@ type dbForm struct {
 	name, host, port, user, pass, db textinput.Model
 	engine, via                      string
 	vias                             []string // "" (direto) + servidores
-	focus                            int      // 0 nome, 1 tipo, 2 acesso, 3 host, 4 porta, 5 usuário, 6 senha, 7 base, 8 cancelar, 9 salvar
+	focus                            int      // 0 nome, 1 tipo, 2 acesso, 3 host, 4 porta, 5 usuário, 6 senha, 7 base, 8 pasta, 9 cancelar, 10 salvar
+	folder                           string   // pasta na seção Bancos
+	folders                          []string // "" (raiz) + pastas de bancos
 	err                              string
 }
 
-const dbFormFields = 10
+const dbFormFields = 11
 
-func newDBForm(m *Model, i int) *dbForm {
+// newDBForm abre o cadastro do banco i (-1 = novo, nascendo na pasta folder).
+func newDBForm(m *Model, i int, folder string) *dbForm {
 	f := &dbForm{orig: i, engine: dbconn.MySQL, vias: []string{""},
 		name: newInput("produção", 34), host: newInput("127.0.0.1", 34), port: newInput("3306", 8),
 		user: newInput("root", 34), pass: newInput("(vazio: pergunta ao conectar)", 34), db: newInput("(opcional)", 34)}
@@ -57,9 +60,11 @@ func newDBForm(m *Model, i int) *dbForm {
 	}
 	f.pass.EchoMode = textinput.EchoPassword
 	f.pass.EchoCharacter = '•'
+	f.folders = append([]string{""}, m.cfg.DBFolders...)
+	f.folder = folder
 	if i >= 0 {
 		d := m.cfg.Databases[i]
-		f.engine, f.via = d.Engine, d.Via
+		f.engine, f.via, f.folder = d.Engine, d.Via, d.Folder
 		if !slices.Contains(f.vias, d.Via) {
 			f.vias = append(f.vias, d.Via) // cluster que não está no kubeconfig agora
 		}
@@ -111,7 +116,7 @@ func viaLabel(via string) string {
 		return "Direto (do seu computador)"
 	}
 	if kctx, ok := strings.CutPrefix(via, config.KubeVia); ok {
-		return kubeGlyph + " cluster " + kctx
+		return "via cluster " + kctx
 	}
 	return "via " + via
 }
@@ -119,7 +124,7 @@ func viaLabel(via string) string {
 // viaShort é o acesso em poucas palavras (card e título da aba).
 func viaShort(via string) string {
 	if kctx, ok := strings.CutPrefix(via, config.KubeVia); ok {
-		return kubeGlyph + " " + kctx
+		return "cluster " + kctx
 	}
 	return "via " + via
 }
@@ -137,6 +142,9 @@ func (f *dbForm) update(m *Model, msg tea.Msg) (tea.Cmd, bool) {
 		case clicked("d:via", mm):
 			f.setFocus(2)
 			f.via = cycle(f.vias, f.via, 1)
+		case clicked("d:folder", mm):
+			f.setFocus(8)
+			f.folder = cycle(f.folders, f.folder, 1)
 		}
 		for j := range f.inputs() {
 			if clicked(fmt.Sprintf("d:%d", j), mm) {
@@ -151,7 +159,7 @@ func (f *dbForm) update(m *Model, msg tea.Msg) (tea.Cmd, bool) {
 		case "esc":
 			return nil, true
 		case "enter":
-			if f.focus == 8 {
+			if f.focus == 9 {
 				return nil, true
 			}
 			return nil, f.save(m)
@@ -173,8 +181,11 @@ func (f *dbForm) update(m *Model, msg tea.Msg) (tea.Cmd, bool) {
 			case f.focus == 2:
 				f.via = cycle(f.vias, f.via, d)
 				return nil, false
-			case f.focus >= 8:
-				f.setFocus(17 - f.focus)
+			case f.focus == 8:
+				f.folder = cycle(f.folders, f.folder, d)
+				return nil, false
+			case f.focus >= 9:
+				f.setFocus(19 - f.focus)
 				return nil, false
 			}
 		}
@@ -223,7 +234,7 @@ func (f *dbForm) save(m *Model) bool {
 		return false
 	}
 	d := config.Database{Name: name, Via: f.via, Engine: f.engine, Host: strings.TrimSpace(f.host.Value()), Port: port,
-		User: user, DB: strings.TrimSpace(f.db.Value())}
+		User: user, DB: strings.TrimSpace(f.db.Value()), Folder: f.folder}
 	oldName := ""
 	if f.orig >= 0 {
 		oldName = dbs[f.orig].Name
@@ -247,7 +258,7 @@ func (f *dbForm) save(m *Model) bool {
 			return false
 		}
 	}
-	m.cardSel = m.dbIndex(name)
+	m.showItem(rowDB, m.dbIndex(name))
 	m.say("✓ "+name+" salvo · enter conecta", false)
 	return true
 }
@@ -274,6 +285,7 @@ func (f *dbForm) view(m *Model) string {
 		fieldRow("Usuário", f.focus == 5, in(5, f.user)),
 		fieldRow("Senha", f.focus == 6, in(6, f.pass)),
 		fieldRow("Base", f.focus == 7, in(7, f.db)),
+		fieldRow("Pasta", f.focus == 8, zone.Mark("d:folder", fieldBox(selectLabel(runewidth.Truncate(folderLabel(f.folder), 30, "…"), 34), 34))),
 		"",
 	}
 	if f.err != "" {
@@ -281,7 +293,7 @@ func (f *dbForm) view(m *Model) string {
 	} else {
 		rows = append(rows, sFaint.Render("  ◂ ▸ troca o tipo e o acesso · tab próximo campo · enter salva"))
 	}
-	btns := button("m:cancel", " Cancelar ", false, f.focus == 8) + "  " + button("m:ok", " Salvar ", true, f.focus == 9)
+	btns := button("m:cancel", " Cancelar ", false, f.focus == 9) + "  " + button("m:ok", " Salvar ", true, f.focus == 10)
 	rows = append(rows, "", lipgloss.PlaceHorizontal(58, lipgloss.Right, btns), "")
 	title := "Novo banco"
 	if f.orig >= 0 {

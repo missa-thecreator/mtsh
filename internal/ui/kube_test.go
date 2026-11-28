@@ -384,7 +384,7 @@ func TestTunelDoBancoViaCluster(t *testing.T) {
 func TestBancoViaClusterNoFormulario(t *testing.T) {
 	m := kubeTestModel(t)
 	m.kubeCtxs = []kube.Context{{Name: "lab"}}
-	f := newDBForm(m, -1)
+	f := newDBForm(m, -1, "")
 	if !slices.Contains(f.vias, "kube:lab") {
 		t.Fatalf("o cluster devia aparecer no Acesso: %v", f.vias)
 	}
@@ -405,7 +405,7 @@ func TestBancoViaClusterNoFormulario(t *testing.T) {
 	if ns, svc := d.KubeService(); ns != "banco" || svc != "postgres" {
 		t.Fatalf("service: %s/%s", ns, svc)
 	}
-	if viaShort(d.Via) != "☸ lab" {
+	if viaShort(d.Via) != "cluster lab" {
 		t.Fatalf("rótulo: %q", viaShort(d.Via))
 	}
 }
