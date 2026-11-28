@@ -34,6 +34,10 @@ type Session struct {
 	// seleção com o mouse (ver selection.go): selA é onde começou, selB a ponta solta
 	selOn      bool
 	selA, selB Point
+
+	// busca (Find): onde foi a última achada
+	findOn bool
+	findAt Point
 }
 
 // Start roda cmd num PTY do tamanho dado.

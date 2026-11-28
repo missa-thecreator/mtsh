@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -110,5 +111,55 @@ func waitFor(t *testing.T, ok func() bool) {
 			t.Fatal("tempo esgotado")
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestFindNoHistorico(t *testing.T) {
+	// 40 linhas numa tela de 10: as primeiras ficam no histórico
+	s := run(t, "for i in $(seq 1 40); do echo \"linha $i ok\"; done; echo 'ERRO no fim'")
+	if !s.Find("erro", true, false) {
+		t.Fatal("não achou o que está na tela")
+	}
+	if off, _ := s.Scroll(); off != 0 || s.SelectionText() != "ERRO" {
+		t.Fatalf("na tela: rolou %d, marcou %q", off, s.SelectionText())
+	}
+	// "linha 3 " (com espaço) só existe uma vez, lá em cima: rola até ela
+	if !s.Find("LINHA 3 ", true, false) {
+		t.Fatal("não achou no histórico")
+	}
+	if off, _ := s.Scroll(); off == 0 || s.SelectionText() != "linha 3" {
+		t.Fatalf("histórico: rolou %d, marcou %q", off, s.SelectionText())
+	}
+	// a achada aparece na tela que a pessoa vê
+	found := false
+	sgr := regexp.MustCompile("\x1b\\[[0-9;]*m")
+	for _, l := range s.Lines(false) {
+		if strings.Contains(sgr.ReplaceAllString(l, ""), "linha 3 ok") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("a linha achada não está à vista")
+	}
+	// n (anterior) e N (seguinte) andam entre as ocorrências
+	s.Find("linha 1", true, false) // a mais recente: "linha 19"
+	if got := s.SelectionText(); got != "linha 1" {
+		t.Fatalf("primeira: %q", got)
+	}
+	first := s.findAt
+	s.Find("linha 1", true, true) // anterior
+	if !s.findAt.before(first) {
+		t.Fatal("n devia ir pra uma mais antiga")
+	}
+	s.Find("linha 1", false, true) // volta
+	if s.findAt != first {
+		t.Fatalf("N devia voltar pra %v, foi pra %v", first, s.findAt)
+	}
+	if s.Find("não existe", true, false) {
+		t.Fatal("achou o que não existe")
+	}
+	s.EndFind()
+	if s.HasSelection() {
+		t.Fatal("EndFind devia tirar a marcação")
 	}
 }

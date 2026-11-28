@@ -334,6 +334,9 @@ func (m Model) statusHints() []hint {
 		if done, _ := m.current().Exited(); done {
 			return []hint{{"enter", "abrir de novo"}, {"x", "fechar aba"}, {"ctrl+b", "Início"}}
 		}
+		if k := m.kubeSess[m.current()]; k.logs {
+			return []hint{{"ctrl+b", "Início"}, {"/", "busca"}, {"n/N", "anterior/seguinte"}, {"esc", "fechar aba"}, {"rodinha", "rola"}, {"arrastar", "marca"}}
+		}
 		if m.kubeVis[m.current()] != nil {
 			return []hint{{"ctrl+b", "Início"}, {"alt+v", "visual"}, {"esc", "fechar aba"}, {"arrastar", "marca"}, {"botão direito", "copia/cola"}, {"rodinha", "rola"}}
 		}

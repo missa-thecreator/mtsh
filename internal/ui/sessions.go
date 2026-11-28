@@ -344,6 +344,11 @@ func (m *Model) sessionKey(k tea.KeyMsg) tea.Cmd {
 			return m.kubeKey(v, k)
 		}
 	}
+	if ks := m.kubeSess[s]; ks != nil && ks.logs {
+		if cmd, ok := m.kubeLogsKey(s, ks, k); ok {
+			return cmd
+		}
+	}
 	if k.String() == "alt+s" {
 		return m.toggleSftp(s)
 	}
@@ -461,6 +466,12 @@ func (m Model) viewSession() string {
 	}
 	lines = lines[:rows]
 	header := m.sessionHeader(s, cols)
+	if ks := m.kubeSess[s]; ks != nil && ks.logs {
+		if bar := kubeLogsBar(ks, cols); bar != "" {
+			lines[rows-1] = bar
+			return lipgloss.NewStyle().PaddingLeft(1).Render(header + "\n" + strings.Join(lines, "\n"))
+		}
+	}
 	if off, hist := s.Scroll(); off > 0 {
 		msg := fmt.Sprintf(" ↑ histórico  ·  %d de %d linhas acima  ·  rodinha ou shift+↓ desce  ·  digitar volta pro fim ", off, hist)
 		lines[rows-1] = lipgloss.NewStyle().Background(cLine).Foreground(cFg).Width(cols).Render(msg)

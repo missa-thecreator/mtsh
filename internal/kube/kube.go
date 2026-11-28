@@ -132,6 +132,8 @@ type Pod struct {
 	Created    time.Time
 	Node       string
 	Containers []string
+	Owner      string // quem criou o pod (ReplicaSet, StatefulSet, Job…); vazio = pod solto
+	Ports      []int  // portas declaradas nos containers
 }
 
 // Healthy diz se o pod está bem (pra pintar de verde ou de vermelho).
@@ -184,11 +186,17 @@ func parsePods(data []byte) ([]Pod, error) {
 				Namespace         string     `json:"namespace"`
 				CreationTimestamp time.Time  `json:"creationTimestamp"`
 				DeletionTimestamp *time.Time `json:"deletionTimestamp"`
+				OwnerReferences   []struct {
+					Kind string `json:"kind"`
+				} `json:"ownerReferences"`
 			} `json:"metadata"`
 			Spec struct {
 				NodeName   string `json:"nodeName"`
 				Containers []struct {
-					Name string `json:"name"`
+					Name  string `json:"name"`
+					Ports []struct {
+						ContainerPort int `json:"containerPort"`
+					} `json:"ports"`
 				} `json:"containers"`
 			} `json:"spec"`
 			Status struct {
@@ -206,8 +214,14 @@ func parsePods(data []byte) ([]Pod, error) {
 	for _, it := range list.Items {
 		p := Pod{Namespace: it.Metadata.Namespace, Name: it.Metadata.Name, Created: it.Metadata.CreationTimestamp,
 			Node: it.Spec.NodeName}
+		if len(it.Metadata.OwnerReferences) > 0 {
+			p.Owner = it.Metadata.OwnerReferences[0].Kind
+		}
 		for _, c := range it.Spec.Containers {
 			p.Containers = append(p.Containers, c.Name)
+			for _, port := range c.Ports {
+				p.Ports = append(p.Ports, port.ContainerPort)
+			}
 		}
 		ready := 0
 		for _, c := range it.Status.ContainerStatuses {
@@ -307,12 +321,50 @@ func ShellCmd(kctx, ns, pod, container string) *exec.Cmd {
 }
 
 // LogsCmd acompanha os logs do pod (as últimas linhas e o que vier depois).
-func LogsCmd(kctx, ns, pod, container string) *exec.Cmd {
-	args := []string{"--context", kctx, "-n", ns, "logs", "-f", "--tail=2000", pod}
+// Com previous, mostra os logs do container anterior (o que caiu antes do
+// último reinício) e termina: é o que explica um CrashLoopBackOff.
+func LogsCmd(kctx, ns, pod, container string, previous bool) *exec.Cmd {
+	args := []string{"--context", kctx, "-n", ns, "logs", pod}
+	if previous {
+		args = append(args, "--previous", "--tail=5000")
+	} else {
+		args = append(args, "-f", "--tail=2000")
+	}
 	if container != "" {
 		args = append(args, "-c", container)
 	}
-	return exec.Command(Bin, args...)
+	if previous {
+		return exec.Command(Bin, args...)
+	}
+	return followLoop(args)
+}
+
+// reconnectScript roda o kubectl logs -f de novo quando a conexão cai (proxy
+// ou balanceador na frente da API costuma cortar conexão longa), continuando
+// de onde parou. Sai quando o kubectl termina bem (o container parou) ou
+// quando falha 3 vezes seguidas logo de cara (pod que não existe mais…).
+const reconnectScript = `n=0; since=
+while :; do
+  t0=$(date +%s)
+  "$@" $since
+  code=$?
+  [ "$code" -eq 0 ] && exit 0
+  if [ $(( $(date +%s) - t0 )) -lt 5 ]; then n=$((n+1)); else n=0; fi
+  [ "$n" -ge 3 ] && exit "$code"
+  since="--since-time=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  printf '\033[2m-- a conexão dos logs caiu; reconectando...\033[0m\n'
+  sleep 1
+done`
+
+func followLoop(args []string) *exec.Cmd {
+	return exec.Command("sh", append([]string{"-c", reconnectScript, "sh", Bin}, args...)...)
+}
+
+// LogsSelectorCmd acompanha os logs de todos os pods que batem com o seletor
+// (os de um deployment), cada linha com o nome do pod na frente.
+func LogsSelectorCmd(kctx, ns, selector string) *exec.Cmd {
+	return followLoop([]string{"--context", kctx, "-n", ns, "logs", "-f", "-l", selector, "--prefix",
+		"--all-containers", "--tail=200", "--max-log-requests=20"})
 }
 
 // EditCmd abre o recurso no editor (kubectl edit): só muda o cluster quando a
@@ -341,3 +393,29 @@ func Editor() string {
 	}
 	return "vi"
 }
+
+// DeletePod apaga o pod. Se ele tem dono (deployment, statefulset…), o dono
+// sobe outro no lugar: é o jeito de reiniciar só aquele pod.
+func DeletePod(ctx context.Context, kctx, ns, name string) (string, error) {
+	out, err := run(ctx, append(base(kctx), "-n", ns, "delete", "pod", name, "--wait=false")...)
+	return strings.TrimSpace(string(out)), err
+}
+
+// PortForwardCmd abre um túnel 127.0.0.1:local → target:remote (target é
+// "svc/nome" ou "pod/nome"). Se a conexão cair, abre de novo na mesma porta
+// local; desiste se falhar 3 vezes seguidas logo de cara.
+func PortForwardCmd(kctx, ns, target string, local, remote int) *exec.Cmd {
+	return exec.Command("sh", "-c", forwardScript, "sh", Bin, "--context", kctx, "-n", ns, "port-forward",
+		"--address", "127.0.0.1", target, fmt.Sprintf("%d:%d", local, remote))
+}
+
+const forwardScript = `n=0
+while :; do
+  t0=$(date +%s)
+  "$@"
+  code=$?
+  if [ $(( $(date +%s) - t0 )) -lt 5 ]; then n=$((n+1)); else n=0; fi
+  [ "$n" -ge 3 ] && exit "$code"
+  printf '\033[2m-- o túnel caiu; abrindo de novo...\033[0m\n'
+  sleep 1
+done`

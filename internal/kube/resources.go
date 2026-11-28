@@ -31,7 +31,8 @@ type Row struct {
 	Selector  string // seletor de pods (k=v,k2=v2), quando o recurso tem pods
 	Note      string // explicação do Level (vai pro rodapé quando a linha está selecionada)
 
-	System bool // do próprio kubernetes (RBAC system:…): escondido por padrão
+	System bool  // do próprio kubernetes (RBAC system:…): escondido por padrão
+	Ports  []int // services: as portas (pro port-forward)
 
 	// RBAC: quem recebe o papel, pra perguntar "o que pode fazer"
 	Subject      string // usuário (ou system:serviceaccount:ns:nome) ou grupo
@@ -331,6 +332,7 @@ func parseServices(items []json.RawMessage, now time.Time) (Table, error) {
 		r := Row{Kind: "service", Namespace: s.Metadata.Namespace, Name: s.Metadata.Name, Selector: selectorText(s.Spec.Selector)}
 		var ports []string
 		for _, p := range s.Spec.Ports {
+			r.Ports = append(r.Ports, p.Port)
 			txt := strconv.Itoa(p.Port)
 			if tp := strings.Trim(string(p.TargetPort), `"`); tp != "" && tp != txt {
 				txt += "→" + tp

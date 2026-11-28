@@ -32,16 +32,33 @@ type Host struct {
 }
 
 // Database é um banco cadastrado. Com Via, o mtsh chega nele por um túnel na
-// conexão SSH desse servidor; sem Via, conecta direto do seu computador. A
-// senha fica no cofre (ver DBVaultKey).
+// conexão SSH desse servidor, ou (Via "kube:<contexto>") por um port-forward
+// do kubectl até um service do cluster; sem Via, conecta direto do seu
+// computador. A senha fica no cofre (ver DBVaultKey).
 type Database struct {
 	Name   string `yaml:"name"`
-	Via    string `yaml:"via,omitempty"`  // nome do servidor; vazio = direto
+	Via    string `yaml:"via,omitempty"`  // nome do servidor, ou kube:<contexto>; vazio = direto
 	Engine string `yaml:"engine"`         // mysql (vale pro MariaDB) | postgres
-	Host   string `yaml:"host,omitempty"` // como o servidor (ou você, se direto) enxerga o banco; vazio = 127.0.0.1
+	Host   string `yaml:"host,omitempty"` // como o servidor (ou você, se direto) enxerga o banco; vazio = 127.0.0.1. Via cluster: namespace/service
 	Port   int    `yaml:"port,omitempty"` // vazio = padrão do tipo
 	User   string `yaml:"user,omitempty"`
 	DB     string `yaml:"database,omitempty"` // base inicial
+}
+
+// KubeVia é o prefixo do Via de um banco que fica num cluster Kubernetes.
+const KubeVia = "kube:"
+
+// KubeContext devolve o contexto do cluster, se o banco for via cluster.
+func (d Database) KubeContext() (string, bool) { return strings.CutPrefix(d.Via, KubeVia) }
+
+// KubeService devolve o namespace e o service do banco via cluster
+// (Host "ns/service"; sem namespace, "default").
+func (d Database) KubeService() (ns, svc string) {
+	ns, svc, ok := strings.Cut(strings.TrimSpace(d.Host), "/")
+	if !ok {
+		return "default", ns
+	}
+	return ns, svc
 }
 
 // DBVaultKey é o nome da senha do banco no cofre.

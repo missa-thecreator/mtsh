@@ -52,12 +52,9 @@ func (v *kubeView) rows() []kube.Row {
 	if v.tableView != v.view {
 		return nil // ainda carregando a vista nova
 	}
-	if v.showSystem {
-		return v.table.Rows
-	}
 	out := make([]kube.Row, 0, len(v.table.Rows))
 	for _, r := range v.table.Rows {
-		if !r.System {
+		if (v.showSystem || !r.System) && v.matches(r.Cells...) {
 			out = append(out, r)
 		}
 	}
@@ -83,6 +80,7 @@ type kubeTableMsg struct {
 	ns    string
 	table kube.Table
 	err   error
+	took  time.Duration
 }
 
 func (m *Model) kubeLoadTable(v *kubeView) tea.Cmd {
@@ -95,8 +93,9 @@ func (m *Model) kubeLoadTable(v *kubeView) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
+		start := time.Now()
 		t, err := load(ctx, kctx, ns)
-		return kubeTableMsg{v, view, ns, t, err}
+		return kubeTableMsg{v, view, ns, t, err, time.Since(start)}
 	}
 }
 
@@ -124,6 +123,7 @@ func (m *Model) onKubeTable(msg kubeTableMsg) tea.Cmd {
 		v.tSel, v.tOff = 0, 0
 	}
 	v.table, v.tableView, v.tableNS, v.tableAt = msg.table, msg.view, msg.ns, time.Now()
+	v.every = kubeInterval(msg.took, len(msg.table.Rows))
 	rows := v.rows()
 	v.tSel = min(v.tSel, max(0, len(rows)-1))
 	for i, r := range rows {
@@ -143,6 +143,7 @@ func (m *Model) kubeSetView(v *kubeView, view int) tea.Cmd {
 		return nil
 	}
 	v.podSel, v.podSelNS, v.podSelLabel = "", "", ""
+	v.filtering = false // a busca continua valendo na lista nova (ex: "redis" em todas)
 	if view == v.view {
 		return nil
 	}
@@ -218,6 +219,15 @@ func (m *Model) kubeTableKey(v *kubeView, key string) tea.Cmd {
 		return kubeDescribe(v, r.Kind, r.Namespace, r.Name, true)
 	case "e":
 		m.askKubeEdit(v, r.Kind, r.Namespace, r.Name)
+	case "f":
+		if r.Kind == "service" {
+			m.modal = newKubeForwardModal(v, r.Namespace, "svc/"+r.Name, r.Name, r.Ports)
+		}
+	case "L":
+		if r.Kind == "deployment" && r.Selector != "" {
+			return m.startKubeSession(kubeSession{kctx: v.kctx.Name, ns: r.Namespace, pod: r.Name, logs: true,
+				selector: r.Selector, selLabel: "deployment " + r.Name})
+		}
 	case "R":
 		if r.Kind == "deployment" {
 			m.askKubeRestart(v, r)
@@ -255,6 +265,17 @@ func (m Model) kubeBar(v *kubeView, count int, loaded bool) string {
 	if v.view == kvPods && v.podSel != "" {
 		b.WriteString(sAcc.Render("  pods de " + v.podSelLabel))
 		b.WriteString(sFaint.Render(" (esc volta)"))
+	}
+	switch {
+	case v.filtering:
+		b.WriteString(sAcc.Render("  / " + v.filter + "▌"))
+		b.WriteString(sFaint.Render(" enter fixa · esc limpa"))
+	case v.filter != "":
+		b.WriteString(sAcc.Render("  busca: " + v.filter))
+		b.WriteString(sFaint.Render(" (esc limpa)"))
+	}
+	if loaded && v.every > 0 {
+		b.WriteString(sFaint.Render(fmt.Sprintf("  ↻ %ds", int(v.every.Seconds()))))
 	}
 	if n := v.hiddenSystem(); n > 0 && loaded {
 		b.WriteString(sFaint.Render(fmt.Sprintf("  +%d do sistema (a mostra)", n)))
@@ -328,6 +349,9 @@ func (m Model) viewKubeTable(v *kubeView, w, h int) []string {
 	}
 	out := []string{head}
 	if len(t.Rows) == 0 {
+		if v.filter != "" {
+			return append(out, sFaint.Render(" nada com \""+v.filter+"\" (esc limpa a busca)"))
+		}
 		return append(out, sFaint.Render(" nada aqui"))
 	}
 	// com um namespace escolhido, a coluna NAMESPACE só repete o mesmo nome
