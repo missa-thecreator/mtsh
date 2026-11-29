@@ -37,6 +37,8 @@ func (m Model) View() string {
 		main := m.viewMain()
 		if m.current() != nil {
 			main = m.viewSession()
+		} else if v := m.currentDB(); v != nil {
+			main = m.viewDBTab(v)
 		}
 		body = lipgloss.JoinHorizontal(lipgloss.Top, side, paint(main, mainW, cBg))
 	}
@@ -63,7 +65,7 @@ func (m Model) viewSide() string {
 	focused := m.focus == focusSide
 	var b strings.Builder
 
-	b.WriteString(sSideTitle.Render(" SERVIDORES") + "\n")
+	b.WriteString(sSideTitle.Render(" CONEXÕES") + "\n")
 
 	// busca com cara de campo: caixa rebaixada, "/" na ponta como dica
 	fw := inner - 4 // margem de 1 de cada lado + espaço interno do campo
@@ -104,42 +106,64 @@ func (m Model) treeLine(r treeRow, i, w int, focused bool) string {
 	indent := strings.Repeat("  ", r.depth)
 	var text, count string
 	isCtx := m.query == ""
+	arrow := func(open bool) string {
+		if open {
+			return "▾"
+		}
+		return "▸"
+	}
+	// itens: soltos na seção ficam alinhados com as pastas da seção; dentro de
+	// uma pasta, com os nomes das subpastas
+	item := func(name string) string {
+		if r.root {
+			return indent + name
+		}
+		return indent + "  " + name
+	}
 	switch r.kind {
 	case rowImport:
-		text = "⇩ Importar"
+		text = "Importar"
 		isCtx = false
-	case rowAll:
-		text, count = "≡ Todos", fmt.Sprint(len(m.cfg.Hosts))
-		isCtx = isCtx && m.ctx == ""
-	case rowFolder:
-		arrow := "▸"
-		if m.open[r.path] {
-			arrow = "▾"
+	case rowSection:
+		text = arrow(m.open[secKey(r.sec)]) + " " + secLabel(r.sec)
+		if r.sec != config.SecKube || (m.kubeLoaded && m.kubeErr == "") {
+			count = fmt.Sprint(m.countIn(r.sec, ""))
 		}
+		isCtx = isCtx && m.sec() == r.sec && m.ctx == ""
+	case rowFolder:
 		name := config.Base(r.path)
-		if ic := m.cfg.Style(r.path).Icon; ic != "" {
+		if ic := m.cfg.StyleOf(r.sec, r.path).Icon; ic != "" {
 			name = ic + " " + name
 		}
-		text, count = indent+arrow+" "+name, fmt.Sprint(m.cfg.Count(r.path))
-		isCtx = isCtx && m.ctx == r.path
+		text, count = indent+arrow(m.open[config.FolderKey(r.sec, r.path)])+" "+name, fmt.Sprint(m.countIn(r.sec, r.path))
+		isCtx = isCtx && m.sec() == r.sec && m.ctx == r.path
 	case rowHost:
-		if r.depth == 0 {
-			text = m.markChar(r.host) + " " + r.host.Name // sem pasta: alinhado com as pastas da raiz
-		} else {
-			text = indent + "  " + m.markChar(r.host) + " " + r.host.Name
-		}
+		text = item(m.markChar(r.host) + " " + r.host.Name)
 		isCtx = false
-	}
-	// sessão aberta: bolinha verde no lugar da contagem
-	if r.kind == rowHost && m.hasSession(r.host.Name) {
-		count = "●"
+		if m.hasSession(r.host.Name) {
+			count = "●" // sessão aberta: bolinha verde no lugar da contagem
+		}
+	case rowDB:
+		name := m.cfg.Databases[r.index].Name
+		text = item(name)
+		isCtx = false
+		if m.dbTabOpen(name) {
+			count = "●"
+		}
+	case rowCluster:
+		name := m.kubeCtxs[r.index].Name
+		text = item(name)
+		isCtx = false
+		if m.kubeTabOpen(name) {
+			count = "●"
+		}
 	}
 	cw := runewidth.StringWidth(count)
 	avail := w - 2 - cw // marcador (1) + texto + contagem + espaço (1)
 	body := runewidth.FillRight(runewidth.Truncate(text, avail, "…"), avail)
 
-	inSession := m.current() != nil
-	active := inSession && r.kind == rowHost && r.host.Name == m.sessionHost()
+	inSession := m.tab != 0 // numa aba (servidor, banco ou cluster)
+	active := inSession && m.rowIsCurrentTab(r)
 	selected := !inSession && i == m.sideSel
 
 	countStyle := func(st lipgloss.Style) string {
@@ -151,16 +175,23 @@ func (m Model) treeLine(r treeRow, i, w int, focused bool) string {
 	bar := sAcc.Render("▌")
 	switch {
 	case active:
-		// a sessão em que você está, sempre marcada durante a sessão
+		// a aba em que você está, sempre marcada enquanto está nela
 		st := lipgloss.NewStyle().Background(cSel).Foreground(cAcc).Bold(true)
 		return bar + st.Render(body) + countStyle(lipgloss.NewStyle().Background(cSel))
 	case selected && focused:
 		return bar + sRowSelFocus.Render(body) + countStyle(sRowSelFocus)
 	case selected:
 		return sDim.Render("▌") + sRowSel.Render(body) + countStyle(sRowSel)
+	case r.kind == rowSection:
+		// seção: título do grupo, em negrito (âmbar se for a que está à direita)
+		st := sBold
+		if isCtx && !inSession {
+			st = st.Foreground(cAcc)
+		}
+		return " " + st.Render(body) + countStyle(sFaint)
 	case r.kind == rowFolder:
 		// pasta na cor escolhida (negrito se for a pasta aberta à direita)
-		st := lipgloss.NewStyle().Foreground(folderColor(m.cfg.Style(r.path).Color)).Bold(isCtx && !inSession)
+		st := lipgloss.NewStyle().Foreground(folderColor(m.cfg.StyleOf(r.sec, r.path).Color)).Bold(isCtx && !inSession)
 		return " " + st.Render(body) + countStyle(sFaint)
 	case isCtx && !inSession:
 		return " " + sRowCtx.Render(body) + countStyle(sRowCtx)
@@ -169,13 +200,37 @@ func (m Model) treeLine(r treeRow, i, w int, focused bool) string {
 		mark := m.markChar(r.host)
 		before, after, _ := strings.Cut(body, mark)
 		return " " + sDim.Render(before) + m.hostMark(r.host) + sDim.Render(after) + countStyle(sFaint)
+	case r.kind == rowDB, r.kind == rowCluster:
+		return " " + sDim.Render(body) + countStyle(sFaint)
 	}
 	return " " + sFg.Render(body) + countStyle(sFaint)
+}
+
+// rowIsCurrentTab diz se a linha é o item da aba aberta (servidor, banco ou cluster).
+func (m Model) rowIsCurrentTab(r treeRow) bool {
+	switch r.kind {
+	case rowHost:
+		return r.host.Name == m.sessionHost()
+	case rowDB:
+		v := m.currentDB()
+		return v != nil && v.cfg.Name == m.cfg.Databases[r.index].Name
+	case rowCluster:
+		s := m.current()
+		k := m.kubeSess[s]
+		return s != nil && k != nil && k.term && k.kctx == m.kubeCtxs[r.index].Name
+	}
+	return false
 }
 
 // ---- área principal ----
 
 func (m Model) viewMain() string {
+	if m.dbMode {
+		return m.viewDBMain()
+	}
+	if m.kubeMode {
+		return m.viewKubeMain()
+	}
 	w := m.mainW()
 	cards := m.cards()
 
@@ -186,22 +241,11 @@ func (m Model) viewMain() string {
 		title = sBold.Render("Tag: ") + tagStyle(tag).Bold(true).Render(tag) + sFaint.Render("  (esc limpa)")
 	case m.query != "":
 		title = sBold.Render("Busca: ") + sAcc.Render(m.query)
-	case m.ctx == "":
-		title = sBold.Render("Todos")
 	default:
-		if p := config.Parent(m.ctx); p != "" {
-			title = sDim.Render(strings.ReplaceAll(p, "/", " › ") + " › ")
-		}
-		st := m.cfg.Style(m.ctx)
-		title += folderTitle(st.Icon, st.Color, config.Base(m.ctx))
+		title = m.sectionHeading(config.SecSSH)
 	}
 	title += sDim.Render(fmt.Sprintf("   %d servidores", len(cards)))
-	btn := zone.Mark("act:new", sBtnMain.Render(" + Servidor "))
-	if m.ctx != "" && m.query == "" {
-		btn = zone.Mark("act:editfolder", sBtnGhost.Render(" Editar pasta ")) + " " + btn
-	}
-	gap := max(1, w-lipgloss.Width(title)-lipgloss.Width(btn))
-	header := title + strings.Repeat(" ", gap) + btn
+	header := m.headerLine(title, zone.Mark("act:new", sBtnMain.Render(" + Servidor ")), w)
 
 	var grid string
 	if len(cards) == 0 {
@@ -221,7 +265,7 @@ func (m Model) emptyState(w int) string {
 		return lipgloss.NewStyle().Width(min(w, 70)).Render(
 			sBold.Render("Nenhum servidor ainda.") + "\n\n" +
 				sDim.Render("Cadastre um em ") + sAcc.Render("+ Servidor") +
-				sDim.Render(" ou traga os do MobaXterm ou do electerm em ") + sAcc.Render("⇩ Importar") + sDim.Render(", na barra lateral."))
+				sDim.Render(" ou traga os do MobaXterm ou do electerm em ") + sAcc.Render("Importar") + sDim.Render(", na barra lateral."))
 	}
 	return sDim.Render("Essa pasta está vazia.")
 }
@@ -306,6 +350,24 @@ func (m Model) statusHints() []hint {
 	switch {
 	case m.modal != nil:
 		return []hint{{"enter", "confirmar"}, {"esc", "fechar"}, {"tab", "próximo campo"}}
+	case m.currentDB() != nil:
+		if m.currentDB().conn == nil {
+			return []hint{{"r", "reconectar"}, {"x", "fechar aba"}, {"ctrl+b", "Início"}}
+		}
+		return []hint{{"ctrl+b", "Início"}, {"F5", "roda"}, {"tab", "lista/editor/resultado"}, {"esc", "volta"}}
+	case m.currentKube() != nil:
+		return []hint{{"alt+v", "terminal"}, {"enter", "ações"}, {"s", "shell"}, {"L", "logs"}, {"d", "describe"}, {"←→", "lista"}, {"tab", "namespaces"}, {"ctrl+b", "Início"}}
+	case m.current() != nil && m.kubeSess[m.current()] != nil:
+		if done, _ := m.current().Exited(); done {
+			return []hint{{"enter", "abrir de novo"}, {"x", "fechar aba"}, {"ctrl+b", "Início"}}
+		}
+		if k := m.kubeSess[m.current()]; k.logs {
+			return []hint{{"ctrl+b", "Início"}, {"/", "busca"}, {"n/N", "anterior/seguinte"}, {"esc", "fechar aba"}, {"rodinha", "rola"}, {"arrastar", "marca"}}
+		}
+		if m.kubeVis[m.current()] != nil {
+			return []hint{{"ctrl+b", "Início"}, {"alt+v", "visual"}, {"esc", "fechar aba"}, {"arrastar", "marca"}, {"botão direito", "copia/cola"}, {"rodinha", "rola"}}
+		}
+		return []hint{{"ctrl+b", "Início"}, {"esc", "fechar aba"}, {"arrastar", "marca"}, {"botão direito", "copia/cola"}, {"rodinha", "rola"}}
 	case m.current() != nil:
 		if done, _ := m.current().Exited(); done {
 			return []hint{{"enter", "reconectar"}, {"x", "fechar aba"}, {"ctrl+b", "Início"}}
@@ -320,13 +382,17 @@ func (m Model) statusHints() []hint {
 		return []hint{{"esc", "limpar filtro"}, {"enter", "conectar"}, {"e", "editar"}, {"/", "buscar"}}
 	case m.focus == focusTabs:
 		hs := []hint{{"↓", "menu"}, {"q/esc", "sair"}}
-		if len(m.sessions) > 0 {
+		if m.tabCount() > 0 {
 			hs = append([]hint{{"→", "sessões"}}, hs...)
 		}
 		return hs
+	case m.kubeMode:
+		return []hint{{"enter", "abrir"}, {"e", "pasta do cluster"}, {"n", "pasta"}, {"r", "reler kubeconfig"}, {"tab", "menu"}, {"q/esc", "sair"}}
+	case m.dbMode:
+		return []hint{{"enter", "conectar"}, {"a", "novo banco"}, {"e", "editar"}, {"d", "apagar"}, {"tab", "menu"}, {"q/esc", "sair"}}
 	case m.focus == focusSide:
-		return []hint{{"enter", "abrir"}, {"a", "servidor"}, {"n", "pasta"}, {"/", "buscar"}, {"q/esc", "sair"},
-			{"e", "editar pasta"}, {"d", "apagar"}, {"tab", "cards"}}
+		return []hint{{"enter", "abrir"}, {"←→", "fecha/abre"}, {"a", "novo"}, {"n", "pasta"}, {"/", "buscar"}, {"q/esc", "sair"},
+			{"e", "editar"}, {"d", "apagar"}, {"tab", "cards"}}
 	}
 	return []hint{{"enter", "conectar"}, {"a", "novo"}, {"/", "buscar"}, {"q/esc", "sair"}, {"e", "editar"},
 		{"n", "pasta"}, {"t", "tela cheia"}, {"d", "apagar"}, {",", "ajustes"}, {"tab", "pastas"}}
@@ -335,8 +401,8 @@ func (m Model) statusHints() []hint {
 func (m Model) viewStatus() string {
 	// esquerda: resumo e aviso
 	summary := fmt.Sprintf(" %d servidores · %d pastas", len(m.cfg.Hosts), len(m.cfg.Folders))
-	if m.current() != nil {
-		summary = fmt.Sprintf(" aba %d de %d", m.tab, len(m.sessions))
+	if m.tab != 0 {
+		summary = fmt.Sprintf(" aba %d de %d", m.tab, m.tabCount())
 	}
 	// versão alinhada com o começo da área principal
 	left := sDim.Render(runewidth.FillRight(summary, m.sideW()+2)) + sFaint.Render(m.version)

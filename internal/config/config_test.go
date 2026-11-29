@@ -4,6 +4,7 @@ import (
 	"errors"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -102,5 +103,52 @@ func TestNormalize(t *testing.T) {
 	}
 	if f.Hosts[0].Name != "a" || f.Hosts[1].Folder != "a/b" || len(f.FolderStyles) != 0 {
 		t.Fatalf("hosts=%v estilos=%v", f.Hosts, f.FolderStyles)
+	}
+}
+
+// cada seção do menu tem as suas pastas, sem misturar com as de servidores
+func TestPastasPorSecao(t *testing.T) {
+	f := &File{
+		Folders:   []string{"Prod"},
+		Hosts:     []Host{{Name: "web", Folder: "Prod"}},
+		Databases: []Database{{Name: "pg", Folder: "Prod/Vendas"}, {Name: "solto"}},
+	}
+	f.AddFolder(SecKube, "Nuvem")
+	f.SetKubeFolder("lab", "Nuvem/Teste")
+	f.SetStyle("Prod", FolderStyle{Icon: "🏢"})
+	f.SetStyleOf(SecDB, "Prod", FolderStyle{Icon: "🗄"})
+	f.Normalize()
+	if got := strings.Join(f.DBFolders, ","); got != "Prod,Prod/Vendas" {
+		t.Fatalf("pastas de bancos (as do banco entram sozinhas): %q", got)
+	}
+	if got := strings.Join(f.KubeFolders, ","); got != "Nuvem,Nuvem/Teste" {
+		t.Fatalf("pastas de clusters: %q", got)
+	}
+	if got := strings.Join(f.Folders, ","); got != "Prod" {
+		t.Fatalf("as de servidores não podem ganhar as dos bancos: %q", got)
+	}
+	if f.StyleOf(SecDB, "Prod").Icon != "🗄" || f.Style("Prod").Icon != "🏢" {
+		t.Fatal("estilos das seções se misturaram")
+	}
+	// renomear "Prod" nos bancos não mexe no "Prod" dos servidores
+	f.RenameFolderIn(SecDB, "Prod", "Produção")
+	if f.Databases[0].Folder != "Produção/Vendas" || f.Hosts[0].Folder != "Prod" {
+		t.Fatalf("renomear: banco %q, servidor %q", f.Databases[0].Folder, f.Hosts[0].Folder)
+	}
+	if f.StyleOf(SecDB, "Produção").Icon != "🗄" || f.Style("Prod").Icon != "🏢" {
+		t.Fatal("o estilo devia acompanhar a pasta renomeada só na seção dela")
+	}
+	f.RenameFolderIn(SecKube, "Nuvem", "Cloud")
+	if f.KubeFolder("lab") != "Cloud/Teste" {
+		t.Fatalf("cluster: %q", f.KubeFolder("lab"))
+	}
+	// apagar a pasta não apaga o que estava dentro
+	f.DeleteFolderIn(SecDB, "Produção")
+	if len(f.Databases) != 2 || f.StyleOf(SecDB, "Produção").Icon != "" {
+		t.Fatal("apagar a pasta de bancos")
+	}
+	f.SetKubeFolder("lab", "")
+	if _, ok := f.KubeFolderOf["lab"]; ok {
+		t.Fatal("pasta vazia = raiz (sai do mapa)")
 	}
 }

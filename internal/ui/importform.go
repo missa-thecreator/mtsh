@@ -392,6 +392,9 @@ func (m *Model) importItems(items []importer.Item) (added, existing int, err err
 			m.open[p] = true
 		}
 	}
+	// o que veio é servidor: mostra a seção SSH (aberta), mesmo se a pessoa estava em Bancos ou Clusters
+	m.setSec(config.SecSSH)
+	m.open[secKey(config.SecSSH)] = true
 	m.query, m.ctx, m.cardSel, m.gridOff = "", "", 0, 0
 	m.selectTreeFolder("")
 	return len(fresh), existing, nil

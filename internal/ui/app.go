@@ -18,6 +18,7 @@ import (
 
 	"mtsh/internal/config"
 	"mtsh/internal/fonts"
+	"mtsh/internal/kube"
 	"mtsh/internal/session"
 	"mtsh/internal/vault"
 )
@@ -84,12 +85,13 @@ type Model struct {
 
 	mouseFrag bool // no meio de um evento de mouse que chegou partido (ver mouseJunk)
 
-	dragging bool // arrastando o mouse pra selecionar texto numa aba de sessão
-	dragX    int  // onde o mouse está no arraste (coluna/linha da sessão)
-	dragY    int
-	autoRoll bool // rolando sozinho com o mouse parado fora da aba (ver dragRollMsg)
-	rollN    int  // tiques seguidos dessa rolagem (ela acelera com o tempo)
-	resizing bool // arrastando a borda da barra lateral
+	dragging   bool // arrastando o mouse pra selecionar texto numa aba de sessão
+	dragX      int  // onde o mouse está no arraste (coluna/linha da sessão)
+	dragY      int
+	autoRoll   bool // rolando sozinho com o mouse parado fora da aba (ver dragRollMsg)
+	rollN      int  // tiques seguidos dessa rolagem (ela acelera com o tempo)
+	resizing   bool // arrastando a borda da barra lateral
+	dbResizing bool // arrastando a borda da lista de tabelas (aba de banco)
 
 	modal modal        // janela aberta (nil = nenhuma)
 	vault *vault.Vault // senhas salvas
@@ -103,30 +105,47 @@ type Model struct {
 	newerTag  string // versão mais nova disponível ("" = nenhuma)
 	updatedTo string // versão já instalada nesta sessão (vale ao reabrir)
 
-	sftp map[*session.Session]*sftpView // gerenciador de arquivos de cada aba
+	sftp   map[*session.Session]*sftpView // gerenciador de arquivos de cada aba
+	dbTabs []*dbView                      // abas de banco (ficam depois das de servidor)
+	dbMode bool                           // área principal mostrando os bancos (linha Bancos do menu)
+
+	kubeMode   bool                              // área principal mostrando os clusters (linha Clusters do menu)
+	kubeLoaded bool                              // já leu o kubeconfig
+	kubeCtxs   []kube.Context                    // clusters do kubeconfig
+	kubeErr    string                            // erro ao ler o kubeconfig (ou kubectl ausente)
+	kubeVis    map[*session.Session]*kubeView    // visualização (alt+v) da aba de terminal de cada cluster
+	kubeSess   map[*session.Session]*kubeSession // abas de terminal que são shell/logs de pod
 }
+
+// hostMode: a área principal mostra os servidores (nem Bancos nem Clusters).
+func (m *Model) hostMode() bool { return !m.dbMode && !m.kubeMode }
 
 func New(cfgPath string, cfg *config.File, v *vault.Vault, version string) Model {
 	zone.NewGlobal()
-	m := Model{cfgPath: cfgPath, cfg: cfg, vault: v, version: version, sftp: map[*session.Session]*sftpView{}, focus: focusGrid, sideSel: 1}
+	m := Model{cfgPath: cfgPath, cfg: cfg, vault: v, version: version, sftp: map[*session.Session]*sftpView{}, kubeSess: map[*session.Session]*kubeSession{}, kubeVis: map[*session.Session]*kubeView{}, focus: focusGrid, sideSel: 1}
 	m.open = openFolders(cfg)
 	return m
 }
 
-// openFolders diz quais pastas da árvore estão abertas (as que não estão em Collapsed).
+// openFolders diz o que está aberto no menu: as seções e as pastas de cada uma
+// (tudo aberto, menos o que está em Collapsed).
 func openFolders(cfg *config.File) map[string]bool {
 	closed := map[string]bool{}
 	for _, f := range cfg.Collapsed {
 		closed[f] = true
 	}
 	open := map[string]bool{}
-	for _, f := range cfg.Folders {
-		open[f] = !closed[f]
+	for _, s := range sections {
+		open[secKey(s.sec)] = !closed[secKey(s.sec)]
+		for _, f := range cfg.FoldersOf(s.sec) {
+			k := config.FolderKey(s.sec, f)
+			open[k] = !closed[k]
+		}
 	}
 	return open
 }
 
-func (m Model) Init() tea.Cmd { return tea.Batch(checkIcons, checkUpdate(m.version)) }
+func (m Model) Init() tea.Cmd { return tea.Batch(checkIcons, checkUpdate(m.version), loadKubeContexts) }
 
 // cards devolve os hosts mostrados na área principal.
 func (m *Model) cards() []config.Host {
@@ -192,6 +211,12 @@ func (m *Model) clamp() {
 	m.sideOff = min(m.sideOff, max(0, len(rows)-tv))
 
 	n := len(m.cards())
+	if m.dbMode {
+		n = len(m.dbCards())
+	}
+	if m.kubeMode {
+		n = len(m.kubeCards())
+	}
 	m.cardSel = min(max(0, m.cardSel), max(0, n-1))
 	row, vis := m.cardSel/m.cols(), m.gridRows()
 	if row < m.gridOff {
@@ -227,7 +252,7 @@ func (m *Model) connectFullscreen(h config.Host) tea.Cmd {
 }
 
 // activateSide aplica a linha selecionada da árvore na área principal.
-// toggle=true abre/fecha pasta ou conecta no host.
+// toggle=true abre/fecha seção ou pasta, ou abre o item (conecta).
 func (m *Model) activateSide(toggle bool) tea.Cmd {
 	rows := m.treeRows()
 	if m.sideSel >= len(rows) {
@@ -235,19 +260,35 @@ func (m *Model) activateSide(toggle bool) tea.Cmd {
 	}
 	r := rows[m.sideSel]
 	m.query = ""
-	switch r.kind {
-	case rowImport:
+	if r.kind == rowImport {
 		if toggle {
 			m.modal = newImportModal()
 		}
-	case rowAll:
+		return nil
+	}
+	m.setSec(r.sec)
+	var cmd tea.Cmd
+	if r.sec == config.SecKube && (!m.kubeLoaded || (toggle && r.kind == rowSection)) {
+		cmd = loadKubeContexts // relê o kubeconfig (pode ter cluster novo)
+	}
+	switch r.kind {
+	case rowSection:
+		if toggle {
+			m.open[secKey(r.sec)] = !m.open[secKey(r.sec)]
+		}
+		if m.ctx != "" {
+			m.cardSel, m.gridOff = 0, 0
+		}
 		m.ctx = ""
 	case rowFolder:
 		if toggle {
-			m.open[r.path] = !m.open[r.path]
+			k := config.FolderKey(r.sec, r.path)
+			m.open[k] = !m.open[k]
+		}
+		if m.ctx != r.path {
+			m.cardSel, m.gridOff = 0, 0
 		}
 		m.ctx = r.path
-		m.cardSel, m.gridOff = 0, 0
 	case rowHost:
 		m.ctx = r.host.Folder
 		for i, h := range m.cards() {
@@ -258,8 +299,28 @@ func (m *Model) activateSide(toggle bool) tea.Cmd {
 		if toggle {
 			return m.connect(r.host)
 		}
+	case rowDB:
+		m.ctx = m.cfg.Databases[r.index].Folder
+		for i, idx := range m.dbCards() {
+			if idx == r.index {
+				m.cardSel = i
+			}
+		}
+		if toggle {
+			return m.openDB(m.cfg.Databases[r.index])
+		}
+	case rowCluster:
+		m.ctx = m.cfg.KubeFolder(m.kubeCtxs[r.index].Name)
+		for i, idx := range m.kubeCards() {
+			if idx == r.index {
+				m.cardSel = i
+			}
+		}
+		if toggle {
+			return m.openKube(m.kubeCtxs[r.index])
+		}
 	}
-	return nil
+	return cmd
 }
 
 // persist grava a config; em caso de erro mostra no rodapé e devolve false.
@@ -297,27 +358,27 @@ func (m *Model) selectCard(name string) {
 	}
 }
 
-func (m *Model) selectTreeFolder(path string) {
+// selectTreeFolder seleciona na árvore a pasta de servidores path ("" = a seção SSH).
+func (m *Model) selectTreeFolder(path string) { m.selectTreeFolderIn(config.SecSSH, path) }
+
+// selectTreeFolderIn seleciona na árvore a pasta path da seção ("" = a própria seção).
+func (m *Model) selectTreeFolderIn(sec, path string) {
 	for i, r := range m.treeRows() {
-		if (path == "" && r.kind == rowAll) || (r.kind == rowFolder && r.path == path) {
+		if r.sec == sec && ((path == "" && r.kind == rowSection) || (r.kind == rowFolder && r.path == path)) {
 			m.sideSel = i
 		}
 	}
 }
 
-// currentFolder é a pasta onde um novo item deve nascer.
-func (m *Model) currentFolder() string {
+// currentFolder é a seção e a pasta onde um novo item (ou pasta) deve nascer.
+func (m *Model) currentFolder() (sec, folder string) {
 	if m.focus == focusSide {
 		rows := m.treeRows()
-		switch r := rows[m.sideSel]; r.kind {
-		case rowFolder:
-			return r.path
-		case rowHost:
-			return r.host.Folder
+		if r := rows[m.sideSel]; r.kind != rowImport {
+			return r.sec, m.folderOf(r)
 		}
-		return ""
 	}
-	return m.ctx
+	return m.sec(), m.ctx
 }
 
 // selectedHost devolve o servidor selecionado (na árvore ou nos cards).
@@ -335,17 +396,32 @@ func (m *Model) selectedHost() (config.Host, bool) {
 	return config.Host{}, false
 }
 
-func (m *Model) openNewHost() { m.modal = newHostModal(m, nil, m.currentFolder()) }
+func (m *Model) openNewHost() {
+	sec, folder := m.currentFolder()
+	if sec != config.SecSSH {
+		folder = ""
+	}
+	m.modal = newHostModal(m, nil, folder)
+}
 
 func (m *Model) openEdit(h config.Host) { m.modal = newHostModal(m, &h, h.Folder) }
 
-func (m *Model) openNewFolder() { m.modal = newFolderModal(m.currentFolder()) }
+func (m *Model) openNewFolder() {
+	sec, folder := m.currentFolder()
+	m.modal = newFolderModal(sec, folder)
+}
 
 // askDelete pergunta antes de apagar o servidor ou a pasta selecionada.
 func (m *Model) askDelete() {
 	if m.focus == focusSide {
-		if r := m.treeRows()[m.sideSel]; r.kind == rowFolder {
-			m.askDeleteFolder(r.path)
+		switch r := m.treeRows()[m.sideSel]; r.kind {
+		case rowFolder:
+			m.askDeleteFolder(r.sec, r.path)
+			return
+		case rowDB:
+			m.askDeleteDB(r.index)
+			return
+		case rowCluster, rowSection, rowImport:
 			return
 		}
 	}
@@ -363,19 +439,20 @@ func (m *Model) askDelete() {
 	}
 }
 
-func (m *Model) askDeleteFolder(path string) {
-	if n := m.cfg.Count(path); n > 0 {
-		m.say(fmt.Sprintf("a pasta %s tem %d servidores; mova ou apague eles antes", config.Base(path), n), true)
+func (m *Model) askDeleteFolder(sec, path string) {
+	if n := m.countIn(sec, path); n > 0 {
+		what := map[string]string{config.SecSSH: "servidores", config.SecDB: "bancos", config.SecKube: "clusters"}[sec]
+		m.say(fmt.Sprintf("a pasta %s tem %d %s; mova ou apague eles antes", config.Base(path), n, what), true)
 		return
 	}
 	m.modal = &confirmModal{
 		title: "Apagar pasta", okLabel: "Apagar",
 		text: "Apagar a pasta " + config.Base(path) + "?",
 		onOK: func(m *Model) tea.Cmd {
-			m.cfg.DeleteFolder(path)
+			m.cfg.DeleteFolderIn(sec, path)
 			if m.persist() {
 				m.ctx = config.Parent(path)
-				m.selectTreeFolder(m.ctx)
+				m.selectTreeFolderIn(sec, m.ctx)
 				m.say("pasta "+config.Base(path)+" apagada", false)
 			}
 			return nil
@@ -442,6 +519,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case winHomeMsg:
 		m.onWinHome(msg)
 
+	case dbConnectedMsg, dbResultMsg, dbObjectsMsg, dbSwitchedMsg:
+		cmd = m.onDBMsg(msg)
+
+	case dbExportedMsg, dbExportTickMsg:
+		cmd = m.onDBExportMsg(msg)
+
+	case kubeContextsMsg, kubeNSMsg, kubePodsMsg, kubeTickMsg, kubeDescribeMsg, kubeTableMsg, kubeActionMsg:
+		cmd = m.onKubeMsg(msg)
+
 	case iconStatusMsg:
 		m.onIconStatus(msg.st)
 
@@ -493,6 +579,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case m.current() != nil:
 			// numa aba de sessão o teclado vai pro servidor (inclusive ctrl+c)
 			cmd = m.sessionKey(msg)
+		case m.currentDB() != nil:
+			cmd = m.dbKey(m.currentDB(), msg)
 		case msg.String() == "ctrl+c":
 			cmd = m.askQuit()
 		case m.searching:
@@ -517,13 +605,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
-// syncCollapsed grava quais pastas estão fechadas, pra árvore voltar igual ao
-// reabrir o mtsh. Só salva quando muda.
+// syncCollapsed grava o que está fechado no menu (seções e pastas), pra árvore
+// voltar igual ao reabrir o mtsh. Só salva quando muda.
 func (m *Model) syncCollapsed() {
 	var closed []string
-	for _, f := range m.cfg.Folders {
-		if !m.open[f] {
-			closed = append(closed, f)
+	for _, s := range sections {
+		if !m.open[secKey(s.sec)] {
+			closed = append(closed, secKey(s.sec))
+		}
+		for _, f := range m.cfg.FoldersOf(s.sec) {
+			if k := config.FolderKey(s.sec, f); !m.open[k] {
+				closed = append(closed, k)
+			}
 		}
 	}
 	if !slices.Equal(closed, m.cfg.Collapsed) {
@@ -563,7 +656,7 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 	m.toast = ""
 	k := msg.String()
 	if len(k) == 1 && k >= "1" && k <= "9" {
-		if i := int(k[0] - '0'); i <= len(m.sessions) {
+		if i := int(k[0] - '0'); i <= m.tabCount() {
 			m.tab = i
 		}
 		return nil
@@ -591,24 +684,62 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 		m.searching, m.query = true, ""
 		return nil
 	case "a":
-		m.openNewHost()
+		sec, folder := m.currentFolder()
+		switch sec {
+		case config.SecKube:
+			m.say("os clusters vêm do kubeconfig: configure no kubectl e aperte r", false)
+		case config.SecDB:
+			m.modal = newDBForm(m, -1, folder)
+		default:
+			m.openNewHost()
+		}
 		return nil
 	case "n":
 		m.openNewFolder()
 		return nil
 	case "e":
 		if m.focus == focusSide {
-			if r := m.treeRows()[m.sideSel]; r.kind == rowFolder {
-				m.modal = editFolderModal(m, r.path)
+			switch r := m.treeRows()[m.sideSel]; r.kind {
+			case rowFolder:
+				m.modal = editFolderModal(m, r.sec, r.path)
 				return nil
+			case rowDB:
+				m.modal = newDBForm(m, r.index, "")
+				return nil
+			case rowCluster:
+				m.modal = newKubeFolderModal(m, m.kubeCtxs[r.index].Name)
+				return nil
+			case rowHost:
+				m.openEdit(r.host)
 			}
+			return nil
 		}
-		if h, ok := m.selectedHost(); ok {
-			m.openEdit(h)
+		switch {
+		case m.dbMode:
+			if cards := m.dbCards(); m.cardSel < len(cards) {
+				m.modal = newDBForm(m, cards[m.cardSel], "")
+			}
+		case m.kubeMode:
+			if cards := m.kubeCards(); m.cardSel < len(cards) {
+				m.modal = newKubeFolderModal(m, m.kubeCtxs[cards[m.cardSel]].Name)
+			}
+		default:
+			if h, ok := m.selectedHost(); ok {
+				m.openEdit(h)
+			}
 		}
 		return nil
 	case "d", "delete":
-		m.askDelete()
+		switch {
+		case m.focus == focusSide:
+			m.askDelete()
+		case m.dbMode:
+			if cards := m.dbCards(); m.cardSel < len(cards) {
+				m.askDeleteDB(cards[m.cardSel])
+			}
+		case !m.kubeMode:
+			m.askDelete()
+		}
 		return nil
 	case "esc":
 		// com filtro de busca, o esc só limpa; sem filtro, pergunta se sai (como o q)
@@ -625,7 +756,7 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 			m.focus = focusSide
 		case "right", "l":
 			// abre a primeira sessão; de lá, ctrl+b volta pro Início
-			if len(m.sessions) > 0 {
+			if m.tabCount() > 0 {
 				m.tab, m.focus = 1, focusSide
 			}
 		}
@@ -650,28 +781,38 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 		case "enter", " ":
 			return m.activateSide(true)
 		case "right", "l":
-			if r := rows[m.sideSel]; r.kind == rowFolder && !m.open[r.path] {
-				m.open[r.path] = true
+			// → abre a seção/pasta fechada; se já está aberta (ou é item), vai pros cards
+			if k := openKeyOf(rows[m.sideSel]); k != "" && !m.open[k] {
+				m.open[k] = true
 			} else {
 				m.focus = focusGrid
 			}
 		case "left", "h":
+			// ← fecha a seção/pasta aberta; senão sobe pra pasta (ou seção) de cima
 			r := rows[m.sideSel]
-			if r.kind == rowFolder && m.open[r.path] {
-				m.open[r.path] = false
-			} else if p := parentOf(r); p != "" {
-				for i, x := range rows {
-					if x.kind == rowFolder && x.path == p {
-						m.sideSel = i
-					}
-				}
-				m.open[p] = false
-				m.ctx = p
+			if k := openKeyOf(r); k != "" && m.open[k] {
+				m.open[k] = false
+				return nil
 			}
+			if r.kind == rowImport || r.kind == rowSection {
+				return nil
+			}
+			parent := m.folderOf(r)
+			if r.kind == rowFolder {
+				parent = config.Parent(r.path)
+			}
+			m.selectTreeFolderIn(r.sec, parent)
+			return m.activateSide(false)
 		}
 		return nil
 	}
 
+	if m.dbMode {
+		return m.dbGridKey(k)
+	}
+	if m.kubeMode {
+		return m.kubeGridKey(k)
+	}
 	cards := m.cards()
 	cols := m.cols()
 	switch k {
@@ -699,12 +840,13 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 	return nil
 }
 
-func parentOf(r treeRow) string {
+// openKeyOf é a chave em m.open da seção ou pasta da linha ("" pra itens).
+func openKeyOf(r treeRow) string {
 	switch r.kind {
+	case rowSection:
+		return secKey(r.sec)
 	case rowFolder:
-		return config.Parent(r.path)
-	case rowHost:
-		return r.host.Folder
+		return config.FolderKey(r.sec, r.path)
 	}
 	return ""
 }
@@ -741,7 +883,15 @@ func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 				return m.toggleSftp(s)
 			}
 		}
-		if v := m.sftpOf(s); v != nil && v.on {
+		if v := m.kubeVis[s]; v != nil && msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft &&
+			(!v.on && zone.Get("sess:visual").InBounds(msg) || v.on && zone.Get("sess:term").InBounds(msg)) {
+			return m.toggleKubeVisual(s)
+		}
+		if v := m.currentKube(); v != nil {
+			if cmd, ok := m.kubeMouse(v, msg); ok {
+				return cmd
+			}
+		} else if v := m.sftpOf(s); v != nil && v.on {
 			if cmd, ok := m.sftpMouse(v, msg); ok {
 				return cmd
 			}
@@ -749,6 +899,12 @@ func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 			return cmd
 		}
 	}
+	if v := m.currentDB(); v != nil {
+		if cmd, ok := m.dbMouse(v, msg); ok {
+			return cmd
+		}
+	}
+
 	switch msg.Button {
 	case tea.MouseButtonWheelUp, tea.MouseButtonWheelDown:
 		if msg.Action != tea.MouseActionPress {
@@ -763,6 +919,9 @@ func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 				m.scrollSession(s, -d*3) // rodinha pra cima (d=-1) sobe 3 linhas
 			}
 			return nil
+		}
+		if m.tab != 0 && msg.X >= m.sideW() {
+			return nil // aba de banco: a rodinha fora da lista e da grade não faz nada
 		}
 		if msg.X < m.sideW() {
 			m.sideSel += d
@@ -780,9 +939,13 @@ func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 	}
 
 	// abas
-	for i := 0; i <= len(m.sessions); i++ {
+	for i := 0; i <= m.tabCount(); i++ {
 		if i > 0 && zone.Get(fmt.Sprintf("tabx:%d", i)).InBounds(msg) {
-			m.closeTab(i)
+			if i > len(m.sessions) {
+				m.closeDBTab(m.dbTabs[i-len(m.sessions)-1])
+			} else {
+				m.closeTab(i)
+			}
 			return nil
 		}
 		if zone.Get(fmt.Sprintf("tab:%d", i)).InBounds(msg) {
@@ -790,8 +953,8 @@ func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 			return nil
 		}
 	}
-	if m.current() != nil {
-		// na aba de sessão só a barra lateral responde ao clique (volta pro Início)
+	if m.tab != 0 {
+		// numa aba só a barra lateral responde ao clique (volta pro Início)
 		if msg.X >= m.sideW() {
 			return nil
 		}
@@ -799,9 +962,14 @@ func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 	}
 
 	m.toast = ""
-	if zone.Get("act:new").InBounds(msg) {
+	if zone.Get("act:new").InBounds(msg) && m.hostMode() {
 		m.focus = focusGrid
 		m.openNewHost()
+		return nil
+	}
+	if zone.Get("act:newdb").InBounds(msg) && m.dbMode {
+		m.focus = focusGrid
+		m.modal = newDBForm(m, -1, m.ctx)
 		return nil
 	}
 	if zone.Get("act:settings").InBounds(msg) {
@@ -810,7 +978,7 @@ func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 		return checkIcons
 	}
 	if zone.Get("act:editfolder").InBounds(msg) && m.ctx != "" {
-		m.modal = editFolderModal(m, m.ctx)
+		m.modal = editFolderModal(m, m.sec(), m.ctx)
 		return nil
 	}
 	if zone.Get("act:folder").InBounds(msg) {
@@ -831,8 +999,15 @@ func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 			dbl := again && time.Since(m.lastClickAt) < 400*time.Millisecond
 			m.lastClickID, m.lastClickAt = id, time.Now()
 			r := m.treeRows()[i]
-			return m.activateSide(r.kind == rowImport || (r.kind == rowFolder && again) || (r.kind == rowHost && dbl))
+			isItem := r.kind == rowHost || r.kind == rowDB || r.kind == rowCluster
+			return m.activateSide(r.kind == rowImport || (openKeyOf(r) != "" && again) || (isItem && dbl))
 		}
+	}
+	if m.dbMode {
+		return m.dbCardClick(msg)
+	}
+	if m.kubeMode {
+		return m.kubeCardClick(msg)
 	}
 	for i, h := range m.cards() {
 		z := zone.Get(fmt.Sprintf("card:%d", i))

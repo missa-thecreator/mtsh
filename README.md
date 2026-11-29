@@ -31,12 +31,15 @@ Pra desinstalar, veja [Desinstalar](#desinstalar).
 
 ## Recursos
 
-- **Pastas** com ícone e cor, aninhadas como você quiser.
+- **Menu por seção:** SSH, Bancos e Clusters, cada uma com as suas **pastas** (ícone e cor, aninhadas como você quiser).
 - **Cards** com o logo da distro de cada servidor (Ubuntu, Debian, Mint, Red Hat, Rocky, Fedora, Arch, Alpine e outras). O mtsh detecta a distro na primeira conexão.
 - **Abas de sessão:** cada conexão abre numa aba, e dá pra ter várias ao mesmo tempo. `vim`, `htop` e companhia funcionam dentro delas.
 - **Cadastro simples:** senha, chave colada na hora, ou automático (ssh-agent e `~/.ssh/config`).
 - **Busca** por nome, IP, pasta ou tag.
 - **Usa o `ssh` do sistema:** suas configurações, chaves e `known_hosts` continuam valendo.
+- **SFTP** na mesma aba da sessão (`alt+s`), sem logar de novo.
+- **Bancos de dados** (MySQL, MariaDB, PostgreSQL): editor SQL, resultado em grade e export pra CSV. Chega no banco direto, por um túnel SSH num servidor cadastrado ou por port-forward num cluster Kubernetes.
+- **Kubernetes:** os clusters do seu kubeconfig viram cards. Cada um abre num terminal com o `kubectl` já apontando pra ele, e o `alt+v` mostra pods, deployments, services, ingress, eventos, config, storage, nós e RBAC.
 
 ## Instalar
 
@@ -99,19 +102,81 @@ mtsh
 | botão direito (ou do meio) | numa aba de sessão, copia o texto selecionado; sem seleção, cola |
 | `ctrl+v` | numa aba de sessão, cola |
 | `alt+s` ou clicar em **Sftp** na barra da aba | numa aba de sessão, troca o terminal pelo gerenciador de arquivos (local à esquerda, servidor à direita; usa a mesma conexão, sem logar de novo) |
+| `←` `→` no menu | fecha e abre a seção ou pasta (`←` num item sobe pra pasta dele) |
+| `n` | nova pasta na seção em que você está (SSH, Bancos ou Clusters) |
+| seção **Bancos** no menu | bancos de dados (veja [Bancos de dados](#bancos-de-dados)) |
+| seção **Clusters** no menu | clusters Kubernetes (veja [Kubernetes](#kubernetes)) |
 | `w`, `o` | no SFTP (no WSL): leva o painel Local pra sua pasta do Windows (`/mnt/c/Users/…`); abre a pasta do painel Local no Explorador de Arquivos; arrastar arquivos do Explorer pra janela (ou colar o caminho) envia pro painel Remoto |
 | `enter`/`F5`, `F2`, `F7`, `F8` | no SFTP: entra na pasta ou copia pro outro lado, renomeia, nova pasta, apaga (`tab` troca de painel e passa pela lista de transferências, onde `p` pausa ou continua e `x` cancela a destacada; o ‖/▸ e o × de cada linha fazem o mesmo com o mouse; cancelada ou interrompida, a transferência fica na lista com ↻ (ou `r`) pra retomar de onde parou, inclusive depois de reconectar a aba, `ctrl+c` cancela todas, `esc` volta pra pasta anterior e, na primeira, pro terminal) |
 | `1`–`9` | no Início, vai pra aba |
 | `,` | ajustes |
 | `q` | sair |
 
+### Bancos de dados
+
+Na seção **Bancos** do menu, os bancos aparecem como cards: `a` cadastra, `e` edita, `d` apaga e `enter` abre numa aba. MySQL, MariaDB e PostgreSQL. A seção tem as suas próprias pastas (`n` cria; no cadastro do banco, **Pasta** escolhe onde ele fica).
+
+No cadastro, **Acesso** escolhe por onde o mtsh chega no banco:
+
+- **Direto:** do seu computador, como `mysql -h ip -u usuario -p`.
+- **Via um servidor cadastrado:** túnel SSH por ele, sem abrir porta no banco. Reaproveita a aba do servidor, se estiver aberta; senão entra em segundo plano com a chave ou a senha salva.
+- **Via um cluster:** `kubectl port-forward` até o service do banco. O **Host** é `namespace/service` (ex: `banco/postgres`).
+
+Sem senha salva, o mtsh pergunta ao conectar e oferece lembrar. Só grava se a senha funcionar. Sem base no cadastro, a aba mostra as bases pra escolher.
+
+| Tecla | Na aba do banco |
+|---|---|
+| `F5` (ou `ctrl+e`) | roda o comando onde está o cursor; com um trecho selecionado, roda todos os comandos dele, em ordem |
+| `shift+setas`, `ctrl+a`, arrastar | seleciona texto no editor (`ctrl+c` copia, `esc` desfaz) |
+| `tab` | troca entre a lista de tabelas, o editor e o resultado |
+| `enter` (ou 2 cliques) | na lista, abre a tabela; no resultado, mostra o valor inteiro da célula |
+| `y` | copia a célula |
+| `e` | exporta o resultado pra CSV (roda a consulta de novo, sem o limite de 1000 linhas da tela) |
+| `ctrl+c` | cancela o comando em andamento |
+| `esc` | volta pra lista; na lista, fecha a aba |
+
+A borda entre a lista e o editor dá pra arrastar com o mouse.
+
+### Kubernetes
+
+Na seção **Clusters** do menu, cada contexto do seu kubeconfig (`~/.kube/config` ou `$KUBECONFIG`) vira um card. A seção tem as suas pastas: `n` cria e `e` no cluster escolhe a pasta dele (fica na config do mtsh; o kubeconfig não muda). Precisa do `kubectl` instalado: o mtsh usa ele, como usa o `ssh`, então qualquer login que o kubectl aceita (certificado, token, plugins de nuvem) funciona.
+
+`enter` no card abre um **terminal** com o `kubectl` já apontando pro cluster. Pra isso o mtsh põe um kubeconfig provisório (só com o contexto) na frente do seu: o seu arquivo não muda, e trocar de contexto ali não afeta os outros terminais.
+
+`alt+v` troca o terminal pela **visualização**: namespaces à esquerda e as listas à direita.
+
+| Tecla | Na visualização |
+|---|---|
+| `←` `→` (ou `1`–`9`) | troca de lista: Pods, Deployments, Services, Ingress, Events, Config, Storage, Nodes, RBAC |
+| `tab` | vai e volta da lista de namespaces |
+| `/` | busca na lista (continua valendo ao trocar de lista); `esc` limpa |
+| `d` / `v` | describe / YAML do item (no YAML dos Secrets os valores ficam escondidos) |
+| `e` | edita o item com `kubectl edit`, depois de confirmar (só aplica ao salvar e fechar o editor) |
+| `y` | copia o nome |
+| `r` | atualiza (a lista também se atualiza sozinha) |
+| `alt+v` | volta pro terminal |
+
+Nas listas:
+
+- **Pods:** `enter` abre as ações; `s` shell no container; `L` logs ao vivo; `p` logs do container anterior (o que caiu); `f` port-forward; `x` apaga o pod (com dono, sobe outro no lugar).
+- **Deployments:** `enter` mostra os pods; `L` logs de todos os pods; `R` reinicia (rollout restart); `S` escala.
+- **Services:** `enter` mostra os pods; `f` port-forward.
+- **Ingress:** Ingress e IngressRoute do Traefik; marca em vermelho a rota que aponta pra um service ou porta que não existe.
+- **RBAC:** `enter` mostra o que a conta pode fazer; `a` mostra também os bindings do sistema.
+
+Linha vermelha ou âmbar: o rodapé diz o motivo.
+
+Shell, logs, edição e port-forward abrem em abas de terminal. Nos logs, `/` busca e `n`/`N` andam entre as ocorrências; se a conexão cair, o mtsh reconecta sozinho na mesma aba. Fechar a aba de port-forward fecha o túnel.
+
+Ações que mudam o cluster (editar, reiniciar, escalar, apagar pod) sempre pedem confirmação.
+
 ### Onde ficam os dados
 
 Tudo fica em `~/.config/mtsh/`:
 
-- `hosts.yaml`: servidores e pastas.
+- `hosts.yaml`: servidores, bancos, pastas das seções e o que está aberto ou fechado no menu.
 - `keys/`: chaves coladas no mtsh (permissão 600).
-- `passwords.json`: senhas salvas (permissão 600, legível só pelo seu usuário, como as chaves em `~/.ssh`).
+- `passwords.json`: senhas salvas, dos servidores e dos bancos (permissão 600, legível só pelo seu usuário, como as chaves em `~/.ssh`).
 
 Não coloque `keys/` nem `passwords.json` em backup público ou em repositório de dotfiles.
 

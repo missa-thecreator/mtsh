@@ -2,6 +2,7 @@ package session
 
 import (
 	"strings"
+	"unicode"
 
 	"mtsh/internal/vt10x"
 )
@@ -178,4 +179,116 @@ func (s *Session) Paste(text string) {
 	}
 	s.ScrollToBottom()
 	s.Write([]byte(text))
+}
+
+// ---- busca no histórico ----
+
+// lineText é o texto de uma linha estável, uma runa por célula (assim a posição
+// na string é a coluna na tela), já em minúsculas pra comparar.
+func lineText(cells []vt10x.Glyph) []rune {
+	out := make([]rune, len(cells))
+	for i, c := range cells {
+		ch := c.Char
+		if ch == 0 || ch < ' ' {
+			ch = ' '
+		}
+		out[i] = unicode.ToLower(ch)
+	}
+	return out
+}
+
+// indexRunes acha q em t a partir de from (ou o último antes de from, se back).
+func indexRunes(t, q []rune, from int, back bool) int {
+	match := func(i int) bool {
+		for j := range q {
+			if t[i+j] != q[j] {
+				return false
+			}
+		}
+		return true
+	}
+	if back {
+		for i := min(from, len(t)-len(q)); i >= 0; i-- {
+			if match(i) {
+				return i
+			}
+		}
+		return -1
+	}
+	for i := max(0, from); i <= len(t)-len(q); i++ {
+		if match(i) {
+			return i
+		}
+	}
+	return -1
+}
+
+// Find procura q (sem diferenciar maiúsculas) no histórico e na tela. Sem
+// again, começa do fim (o mais recente) subindo; com again, continua da última
+// achada: up=true pega a anterior (mais antiga), up=false a seguinte. Marca o
+// trecho como seleção e rola até ele. Devolve se achou.
+func (s *Session) Find(q string, up, again bool) bool {
+	qr := []rune(strings.ToLower(q))
+	if len(qr) == 0 {
+		return false
+	}
+	s.term.Lock()
+	cols, rows := s.term.Size()
+	hl := s.term.HistoryLen()
+	base := s.base()
+	first, last := base, base+hl+rows-1
+	s.mu.Lock()
+	line, x := last, cols // começa depois do fim, subindo
+	if !up {
+		line, x = first, -1
+	}
+	if again && s.findOn {
+		line, x = s.findAt.Line, s.findAt.X
+	}
+	s.mu.Unlock()
+	step := 1
+	if up {
+		step = -1
+	}
+	for l := line; l >= first && l <= last; l += step {
+		t := lineText(s.row(l))
+		var col int
+		switch {
+		case l != line && up:
+			col = indexRunes(t, qr, len(t), true)
+		case l != line:
+			col = indexRunes(t, qr, 0, false)
+		case up:
+			col = indexRunes(t, qr, x-1, true)
+		default:
+			col = indexRunes(t, qr, x+1, false)
+		}
+		if col < 0 {
+			continue
+		}
+		s.term.Unlock()
+		s.mu.Lock()
+		s.findOn, s.findAt = true, Point{X: col, Line: l}
+		s.selOn, s.selA, s.selB = true, Point{X: col, Line: l}, Point{X: col + len(qr) - 1, Line: l}
+		// rola pra linha achada ficar no meio da tela (ou na tela atual, se já estiver nela)
+		if idx := l - base; idx < hl {
+			s.offset = max(0, min(hl, hl-idx+rows/2))
+		} else {
+			s.offset = 0
+		}
+		s.mu.Unlock()
+		return true
+	}
+	s.term.Unlock()
+	return false
+}
+
+// EndFind esquece a busca (e o trecho marcado por ela).
+func (s *Session) EndFind() {
+	s.mu.Lock()
+	if s.findOn {
+		s.selOn = false
+	}
+	s.findOn = false
+	s.mu.Unlock()
 }
